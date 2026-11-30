@@ -47,7 +47,7 @@ export function isBrowserPushAvailable(): boolean {
 }
 
 /**
- * 讀取並即時監聽儲存在雲端的 Firebase Web Push VAPID Public Key
+ * 讀取並即時監聽儲存在雲端的 Web Push VAPID Public Key
  */
 export function subscribeCloudVapidKey(onData: (key: string) => void): () => void {
   const keyRef = ref(rtdb, 'appSettings/fcmVapidKey');
@@ -113,7 +113,55 @@ export function subscribePartyPushCount(
 }
 
 /**
- * 註冊專用的相對路徑 Service Worker（相容 GitHub Pages 子路徑）並取得 FCM Token
+ * 等待指定的 ServiceWorkerRegistration 真正進入 activated 狀態，避免 getToken 報 no active Service Worker
+ */
+async function waitForServiceWorkerActive(
+  registration: ServiceWorkerRegistration,
+  timeoutMs = 10000
+): Promise<ServiceWorkerRegistration> {
+  if (registration.active && registration.active.state === 'activated') {
+    return registration;
+  }
+
+  const worker = registration.installing || registration.waiting || registration.active;
+  if (!worker) {
+    throw new Error('推送背景服務啟動失敗，請重新整理頁面後再試');
+  }
+
+  if (worker.state === 'activated') {
+    return registration;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      worker.removeEventListener('statechange', onStateChange);
+      if (registration.active) {
+        resolve();
+      } else {
+        reject(new Error('推送背景服務啟動逾時，請重新整理頁面後再試'));
+      }
+    }, timeoutMs);
+
+    const onStateChange = () => {
+      if (worker.state === 'activated' || registration.active) {
+        window.clearTimeout(timer);
+        worker.removeEventListener('statechange', onStateChange);
+        resolve();
+      } else if (worker.state === 'redundant') {
+        window.clearTimeout(timer);
+        worker.removeEventListener('statechange', onStateChange);
+        reject(new Error('推送背景服務已失效，請重新整理頁面後再試'));
+      }
+    };
+
+    worker.addEventListener('statechange', onStateChange);
+  });
+
+  return registration;
+}
+
+/**
+ * 註冊專用的推送 Service Worker、確保已啟動並取得推送 Token（若舊訂閱衝突自動重試）
  */
 export async function enablePartyPushNotification(params: {
   partyId: string;
@@ -123,35 +171,61 @@ export async function enablePartyPushNotification(params: {
   vapidKey: string;
 }): Promise<string> {
   const { partyId, uid, email, name, vapidKey } = params;
-  if (!vapidKey.trim()) {
+  const cleanVapid = vapidKey.trim();
+  if (!cleanVapid) {
     throw new Error('尚未設定手機推送通知金鑰（VAPID Key）');
   }
   if (!isBrowserPushAvailable()) {
     throw new Error('此瀏覽器不支援網頁推送通知');
   }
-  const supported = await isSupported();
+  const supported = await isSupported().catch(() => false);
   if (!supported) {
     throw new Error('此裝置或瀏覽器模式暫不支援手機推送通知');
   }
 
-  const permission = await Notification.requestPermission();
+  const permission =
+    Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
   if (permission !== 'granted') {
-    throw new Error('你已封鎖或拒絕通知權限，請到瀏覽器設定重新允許通知');
+    throw new Error('你已封鎖或拒絕通知權限，請到系統／瀏覽器設定重新允許通知');
   }
 
-  const swRegistration = await navigator.serviceWorker.register('./firebase-messaging-sw.js', {
-    scope: './firebase-cloud-messaging-push-scope',
+  const swUrl = new URL('./firebase-messaging-sw.js', window.location.href).href;
+  const swScope = new URL('./firebase-cloud-messaging-push-scope/', window.location.href).href;
+
+  let swRegistration = await navigator.serviceWorker.register(swUrl, {
+    scope: swScope,
+    updateViaCache: 'none',
   });
-  await navigator.serviceWorker.ready;
+  swRegistration = await waitForServiceWorkerActive(swRegistration);
 
   const messaging = getMessaging(app);
-  const token = await getToken(messaging, {
-    vapidKey: vapidKey.trim(),
-    serviceWorkerRegistration: swRegistration,
-  });
+  let token = '';
+  try {
+    token = await getToken(messaging, {
+      vapidKey: cleanVapid,
+      serviceWorkerRegistration: swRegistration,
+    });
+  } catch (firstErr) {
+    // 若先前殘留過不同 VAPID 金鑰或失效的 PushSubscription，清除後自動重試一次
+    try {
+      const staleSub = await swRegistration.pushManager.getSubscription();
+      if (staleSub) {
+        await staleSub.unsubscribe();
+      }
+      token = await getToken(messaging, {
+        vapidKey: cleanVapid,
+        serviceWorkerRegistration: swRegistration,
+      });
+    } catch {
+      const detail = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      throw new Error(`註冊推送裝置失敗：${detail}`);
+    }
+  }
 
   if (!token) {
-    throw new Error('無法取得推送裝置權杖，請確認 VAPID 金鑰是否正確');
+    throw new Error('無法取得推送裝置權杖，請確認 VAPID 公鑰是否正確');
   }
 
   const record: PushTokenRecord = {

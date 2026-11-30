@@ -107,8 +107,8 @@ async function sendMulticastAndCleanup({
       notification: {
         title,
         body,
-        icon: APP_BASE_URL ? `${APP_BASE_URL}icon.svg` : './icon.svg',
-        badge: APP_BASE_URL ? `${APP_BASE_URL}icon.svg` : './icon.svg',
+        icon: APP_BASE_URL ? `${APP_BASE_URL}icon-192.png` : './icon-192.png',
+        badge: APP_BASE_URL ? `${APP_BASE_URL}icon-192.png` : './icon-192.png',
       },
       ...(APP_BASE_URL ? { fcmOptions: { link: linkUrl } } : {}),
     },
