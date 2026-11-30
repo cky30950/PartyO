@@ -28,6 +28,7 @@ import type {
   Guest,
   HostPaymentProfile,
   Party,
+  PastGuestRecord,
   RsvpStatus,
 } from '../types/party';
 import {
@@ -54,6 +55,7 @@ type TabKey = 'rsvp' | 'calendar' | 'expenses' | 'album' | 'playlist';
 
 interface PartyDashboardProps {
   party: Party;
+  pastGuests?: PastGuestRecord[];
   isAdmin: boolean;
   currentUser: User | null;
   hostPaymentProfile: HostPaymentProfile | null;
@@ -87,6 +89,7 @@ function formatAnnouncementTime(iso?: string): string {
 
 export function PartyDashboard({
   party,
+  pastGuests = [],
   isAdmin,
   currentUser,
   hostPaymentProfile,
@@ -511,6 +514,7 @@ export function PartyDashboard({
         {activeTab === 'rsvp' && (
           <RsvpTab
             party={party}
+            pastGuests={pastGuests}
             isAdmin={isAdmin}
             currentUser={currentUser}
             authBusy={authBusy}

@@ -19,8 +19,10 @@ import {
   CalendarPlus,
   Download,
   ExternalLink,
+  History,
+  Search,
 } from 'lucide-react';
-import type { ApprovalStatus, Guest, Party, RsvpStatus } from '../types/party';
+import type { ApprovalStatus, Guest, Party, PastGuestRecord, RsvpStatus } from '../types/party';
 import {
   generateId,
   getApprovedGuests,
@@ -42,6 +44,7 @@ import { fireConfetti } from '../lib/celebrate';
 
 interface RsvpTabProps {
   party: Party;
+  pastGuests?: PastGuestRecord[];
   isAdmin: boolean;
   currentUser: User | null;
   authBusy: boolean;
@@ -78,6 +81,7 @@ const STATUS_META: Record<
 
 export function RsvpTab({
   party,
+  pastGuests = [],
   isAdmin,
   currentUser,
   authBusy,
@@ -122,8 +126,34 @@ export function RsvpTab({
 
   // 主辦人新增名單表單狀態
   const [adminAddName, setAdminAddName] = useState('');
+  const [adminAddEmail, setAdminAddEmail] = useState('');
   const [adminAddStatus, setAdminAddStatus] = useState<RsvpStatus>('going');
   const [adminAddNote, setAdminAddNote] = useState('');
+  const [pastGuestQuery, setPastGuestQuery] = useState('');
+  const [showPastGuests, setShowPastGuests] = useState(false);
+
+  // 篩選出尚未加入目前活動的曾參加者（依 Email 或 UID 比對）
+  const availablePastGuests = useMemo(() => {
+    if (!isAdmin || pastGuests.length === 0) return [];
+    const existingEmails = new Set<string>();
+    const existingUids = new Set<string>();
+    for (const g of [...(party.guests ?? []), ...Object.values(party.rsvps ?? {})]) {
+      if (g.approvalStatus === 'rejected') continue;
+      if (g.email?.trim()) existingEmails.add(g.email.trim().toLowerCase());
+      if (g.uid) existingUids.add(g.uid);
+    }
+    const q = pastGuestQuery.trim().toLowerCase();
+    return pastGuests.filter((pg) => {
+      if (existingEmails.has(pg.email.toLowerCase())) return false;
+      if (pg.uid && existingUids.has(pg.uid)) return false;
+      if (!q) return true;
+      return (
+        pg.name.toLowerCase().includes(q) ||
+        pg.email.toLowerCase().includes(q) ||
+        (pg.identityOrIg || '').toLowerCase().includes(q)
+      );
+    });
+  }, [isAdmin, pastGuests, party.guests, party.rsvps, pastGuestQuery]);
 
   // 一般登入訪客個人報名表單狀態
   const [selfName, setSelfName] = useState('');
@@ -194,10 +224,12 @@ export function RsvpTab({
     if (!isAdmin) return;
     const trimmed = adminAddName.trim();
     if (!trimmed) return;
+    const cleanEmail = adminAddEmail.trim().toLowerCase();
 
     const newGuest: Guest = {
       id: generateId('g'),
       name: trimmed,
+      ...(cleanEmail ? { email: cleanEmail } : {}),
       status: adminAddStatus,
       approvalStatus: 'approved',
       note: adminAddNote.trim(),
@@ -209,9 +241,30 @@ export function RsvpTab({
       guests: [...party.guests, newGuest],
     });
     setAdminAddName('');
+    setAdminAddEmail('');
     setAdminAddNote('');
     setAdminAddStatus('going');
     toast.success(`已新增「${trimmed}」至名單`);
+  }
+
+  async function handleQuickAddPastGuest(pg: PastGuestRecord) {
+    if (!isAdmin) return;
+    const newGuest: Guest = {
+      id: pg.uid || generateId('g'),
+      ...(pg.uid ? { uid: pg.uid } : {}),
+      email: pg.email,
+      name: pg.name,
+      ...(pg.identityOrIg ? { identityOrIg: pg.identityOrIg } : {}),
+      status: 'going',
+      approvalStatus: 'approved',
+      note: '',
+      updatedAt: new Date().toISOString(),
+    };
+    await onUpdateParty({
+      ...party,
+      guests: [...party.guests, newGuest],
+    });
+    toast.success(`已一鍵加入「${pg.name}」`);
   }
 
   async function handleSubmitSelfRsvp(e: FormEvent) {
@@ -676,13 +729,74 @@ export function RsvpTab({
         )}
       </section>
 
-      {/* 報名區塊：主辦人可手動加人；一般訪客須登入 Google 帳號提交報名申請並等主辦人審核 */}
+      {/* 報名區塊：主辦人可手動加人或從曾參加過的朋友一鍵加入；一般訪客須登入 Google 帳號報名 */}
       {isAdmin ? (
         <section className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-slate-200/80">
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-            <UserPlus className="h-4 w-4 text-brand-600" />
-            手動新增參加者（主辦人）
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
+              <UserPlus className="h-4 w-4 text-brand-600" />
+              新增參加者（主辦人）
+            </h2>
+            {pastGuests.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowPastGuests((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-200 transition hover:bg-amber-100"
+              >
+                <History className="h-3.5 w-3.5" />
+                {showPastGuests ? '收起曾參加名單' : `從曾參加朋友加入（${availablePastGuests.length}）`}
+              </button>
+            ) : null}
+          </div>
+
+          {showPastGuests && pastGuests.length > 0 ? (
+            <div className="mt-3 space-y-2.5 rounded-2xl bg-slate-50 p-3.5 ring-1 ring-slate-200/80">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={pastGuestQuery}
+                  onChange={(e) => setPastGuestQuery(e.target.value)}
+                  placeholder="搜尋曾參加朋友的名字、Email 或 IG..."
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-3 text-xs outline-none focus:border-brand-500"
+                />
+              </div>
+              {availablePastGuests.length === 0 ? (
+                <p className="py-2 text-center text-xs text-slate-400">
+                  {pastGuestQuery.trim() ? '找不到符合的朋友' : '所有曾參加過的朋友都已經在這個活動名單內'}
+                </p>
+              ) : (
+                <div className="max-h-52 divide-y divide-slate-200/70 overflow-y-auto rounded-xl bg-white px-3 ring-1 ring-slate-200/70">
+                  {availablePastGuests.map((pg) => (
+                    <div key={pg.email} className="flex items-center justify-between gap-2 py-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-bold text-slate-900">{pg.name}</span>
+                          {pg.identityOrIg ? (
+                            <span className="truncate rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                              {pg.identityOrIg}
+                            </span>
+                          ) : null}
+                          <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            參加過 {pg.attendedCount} 次
+                          </span>
+                        </div>
+                        <p className="truncate text-[11px] text-slate-400">{pg.email}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleQuickAddPastGuest(pg)}
+                        className="shrink-0 rounded-lg bg-brand-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-brand-700"
+                      >
+                        ＋ 加入
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : null}
+
           <form onSubmit={handleAdminAddGuest} className="mt-3 space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <input
@@ -694,11 +808,18 @@ export function RsvpTab({
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
               />
               <input
+                type="email"
+                value={adminAddEmail}
+                onChange={(e) => setAdminAddEmail(e.target.value)}
+                placeholder="Email（選填，記錄後下次可一鍵加入）"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+              />
+              <input
                 type="text"
                 value={adminAddNote}
                 onChange={(e) => setAdminAddNote(e.target.value)}
                 placeholder="備註（例如：唔食咩、對咩敏感、唔飲酒、8點半先到）"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100 sm:col-span-2"
               />
             </div>
 
@@ -960,6 +1081,9 @@ export function RsvpTab({
                       </span>
                     ) : null}
                   </div>
+                  {isAdmin && guest.email ? (
+                    <p className="truncate text-[11px] text-slate-400">{guest.email}</p>
+                  ) : null}
                   {guest.note ? (
                     <p className="truncate text-xs text-slate-500">{guest.note}</p>
                   ) : null}

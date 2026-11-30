@@ -150,3 +150,13 @@ export interface PartySong {
   syncedToYoutube?: boolean;
   syncedToSpotify?: boolean;
 }
+
+export interface PastGuestRecord {
+  email: string;
+  name: string;
+  uid?: string;
+  identityOrIg?: string;
+  attendedCount: number;
+  lastUpdatedAt: string;
+  lastPartyTitle?: string;
+}

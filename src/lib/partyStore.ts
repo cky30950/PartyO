@@ -8,6 +8,7 @@ import type {
   Guest,
   HostPaymentProfile,
   Party,
+  PastGuestRecord,
   RsvpStatus,
 } from '../types/party';
 
@@ -154,6 +155,62 @@ export function getRejectedRsvps(party: Party): Guest[] {
 
 export function getAllGuests(party: Party): Guest[] {
   return getApprovedGuests(party);
+}
+
+export function collectPastGuestsWithEmail(parties: Party[]): PastGuestRecord[] {
+  const byEmail = new Map<string, PastGuestRecord>();
+  const seenPartyPerEmail = new Map<string, Set<string>>();
+
+  for (const p of parties) {
+    const candidates: Guest[] = [
+      ...(p.guests ?? []),
+      ...Object.values(p.rsvps ?? {}),
+    ];
+    for (const g of candidates) {
+      if (!g || g.approvalStatus === 'rejected') continue;
+      const email = (g.email || '').trim().toLowerCase();
+      if (!email) continue;
+
+      let partySet = seenPartyPerEmail.get(email);
+      if (!partySet) {
+        partySet = new Set<string>();
+        seenPartyPerEmail.set(email, partySet);
+      }
+      partySet.add(p.id);
+
+      const updatedAt = g.updatedAt || p.updatedAt || p.createdAt || '';
+      const existing = byEmail.get(email);
+      if (!existing) {
+        byEmail.set(email, {
+          email,
+          name: g.name?.trim() || email.split('@')[0],
+          uid: g.uid || undefined,
+          identityOrIg: g.identityOrIg?.trim() || undefined,
+          attendedCount: partySet.size,
+          lastUpdatedAt: updatedAt,
+          lastPartyTitle: p.title || undefined,
+        });
+      } else {
+        existing.attendedCount = partySet.size;
+        if (updatedAt > existing.lastUpdatedAt) {
+          existing.lastUpdatedAt = updatedAt;
+          if (g.name?.trim()) existing.name = g.name.trim();
+          if (g.uid) existing.uid = g.uid;
+          if (g.identityOrIg?.trim()) existing.identityOrIg = g.identityOrIg.trim();
+          if (p.title) existing.lastPartyTitle = p.title;
+        } else {
+          if (!existing.uid && g.uid) existing.uid = g.uid;
+          if (!existing.identityOrIg && g.identityOrIg?.trim()) {
+            existing.identityOrIg = g.identityOrIg.trim();
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(byEmail.values()).sort((a, b) =>
+    b.lastUpdatedAt.localeCompare(a.lastUpdatedAt)
+  );
 }
 
 function readRecentMap(): Record<string, Party> {

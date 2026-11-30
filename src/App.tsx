@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { toast } from 'sonner';
 import type {
@@ -20,6 +20,7 @@ import {
   adminRemoveGuest,
   adminSetRsvpApproval,
   adminUpdateGuestStatus,
+  collectPastGuestsWithEmail,
   listRecentParties,
   readCachedAppTheme,
   readCachedHostPaymentProfile,
@@ -164,7 +165,7 @@ export function App() {
   }, [isAdmin]);
 
   useEffect(() => {
-    if (partyId) return;
+    if (partyId && !isAdmin) return;
     setListSyncError('');
     const unsub = subscribeAllParties(
       (list) => {
@@ -177,7 +178,12 @@ export function App() {
       }
     );
     return () => unsub();
-  }, [partyId, refreshList]);
+  }, [partyId, isAdmin, refreshList]);
+
+  const pastGuests = useMemo(
+    () => (isAdmin ? collectPastGuestsWithEmail(recentParties) : []),
+    [isAdmin, recentParties]
+  );
 
   useEffect(() => {
     if (!partyId) {
@@ -471,6 +477,7 @@ export function App() {
   return (
     <PartyDashboard
       party={party}
+      pastGuests={pastGuests}
       isAdmin={isAdmin}
       currentUser={user}
       hostPaymentProfile={hostPaymentProfile}
