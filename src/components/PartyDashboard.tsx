@@ -49,7 +49,7 @@ import { ThemeSwitcher } from './ThemeSwitcher';
 import { PushReminderBar } from './PushReminderBar';
 import { WeatherBanner } from './WeatherBanner';
 import { shareTextOrUrl } from '../lib/webShare';
-import { subscribeMediaApiBase } from '../lib/mediaApi';
+import { readCachedMediaApiBase, subscribeMediaApiBase } from '../lib/mediaApi';
 
 type TabKey = 'rsvp' | 'calendar' | 'expenses' | 'album' | 'playlist';
 
@@ -117,7 +117,7 @@ export function PartyDashboard({
   const [editingAnnouncement, setEditingAnnouncement] = useState(false);
   const [themePauseSignal, setThemePauseSignal] = useState(0);
   const [announcementDraft, setAnnouncementDraft] = useState(party.announcement ?? '');
-  const [mediaApiBase, setMediaApiBase] = useState('');
+  const [mediaApiBase, setMediaApiBase] = useState(() => readCachedMediaApiBase());
 
   useEffect(() => {
     return subscribeMediaApiBase(setMediaApiBase);

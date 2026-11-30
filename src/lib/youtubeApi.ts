@@ -55,16 +55,34 @@ export function subscribePartySongs(
   );
 }
 
-export async function fetchYoutubeStatus(apiBase: string): Promise<YoutubeStatus> {
+const STATUS_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+
+let cachedStatus: { base: string; value: YoutubeStatus; expiresAt: number } | null = null;
+const searchResultCache = new Map<string, { tracks: YoutubeTrackResult[]; expiresAt: number }>();
+
+export function clearYoutubeStatusCache(): void {
+  cachedStatus = null;
+}
+
+export async function fetchYoutubeStatus(
+  apiBase: string,
+  forceRefresh = false
+): Promise<YoutubeStatus> {
   const base = normalizeApiBase(apiBase);
   if (!base) {
     return { configured: false, connected: false, channelTitle: '', channelId: '', redirectUri: '' };
+  }
+  if (!forceRefresh && cachedStatus && cachedStatus.base === base && Date.now() < cachedStatus.expiresAt) {
+    return cachedStatus.value;
   }
   const res = await fetch(`${base}/api/youtube/status`);
   if (!res.ok) {
     throw new Error(`無法讀取 YouTube Music 狀態（HTTP ${res.status}）`);
   }
-  return (await res.json()) as YoutubeStatus;
+  const data = (await res.json()) as YoutubeStatus;
+  cachedStatus = { base, value: data, expiresAt: Date.now() + STATUS_CACHE_TTL_MS };
+  return data;
 }
 
 export async function requestYoutubeAuthUrl(
@@ -100,6 +118,7 @@ export async function disconnectHostYoutube(apiBase: string, user: User): Promis
     const json = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(json.error || `解除連結失敗（HTTP ${res.status}）`);
   }
+  clearYoutubeStatusCache();
 }
 
 export async function searchYoutubeMusic(
@@ -109,12 +128,25 @@ export async function searchYoutubeMusic(
   const base = normalizeApiBase(apiBase);
   const q = query.trim();
   if (!base || !q) return [];
+  const cacheKey = `${base}::${q.toLowerCase()}`;
+  const hit = searchResultCache.get(cacheKey);
+  if (hit && Date.now() < hit.expiresAt) {
+    return hit.tracks;
+  }
   const res = await fetch(`${base}/api/youtube/search?q=${encodeURIComponent(q)}`);
   const json = (await res.json()) as { tracks?: YoutubeTrackResult[]; error?: string };
   if (!res.ok) {
     throw new Error(json.error || `搜尋歌曲失敗（HTTP ${res.status}）`);
   }
-  return json.tracks ?? [];
+  const tracks = json.tracks ?? [];
+  if (tracks.length > 0) {
+    if (searchResultCache.size > 60) {
+      const oldestKey = searchResultCache.keys().next().value;
+      if (oldestKey) searchResultCache.delete(oldestKey);
+    }
+    searchResultCache.set(cacheKey, { tracks, expiresAt: Date.now() + SEARCH_CACHE_TTL_MS });
+  }
+  return tracks;
 }
 
 export async function createPartyYoutubePlaylist(params: {

@@ -597,9 +597,50 @@ export default {
       }
 
       if (request.method === 'GET' && pathname === '/api/youtube/search') {
-        const q = url.searchParams.get('q') || '';
+        const q = (url.searchParams.get('q') || '').trim();
+        if (!q) {
+          return jsonResponse(env, { tracks: [] });
+        }
+        const normalizedKey = q.toLowerCase();
+        const cacheKey = new Request(
+          `${url.origin}/__cache/yt-search?q=${encodeURIComponent(normalizedKey)}`,
+          { method: 'GET' }
+        );
+        const edgeCache = caches.default;
+        const cachedRes = await edgeCache.match(cacheKey);
+        if (cachedRes) {
+          const cachedBody = await cachedRes.text();
+          return new Response(cachedBody, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Cache': 'HIT',
+              ...corsHeaders(env),
+            },
+          });
+        }
         const tracks = await searchYoutubeMusicTracks(env, q);
-        return jsonResponse(env, { tracks });
+        const payloadText = JSON.stringify({ tracks });
+        if (tracks.length > 0) {
+          await edgeCache.put(
+            cacheKey,
+            new Response(payloadText, {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'public, max-age=86400',
+              },
+            })
+          );
+        }
+        return new Response(payloadText, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Cache': 'MISS',
+            ...corsHeaders(env),
+          },
+        });
       }
 
       if (request.method === 'POST' && pathname === '/api/youtube/create-playlist') {

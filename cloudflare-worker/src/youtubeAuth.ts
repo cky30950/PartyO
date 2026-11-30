@@ -47,11 +47,22 @@ function extractPartyParam(rawUrl: string): string {
   }
 }
 
+const LINK_CACHE_TTL_MS = 60 * 1000;
+let cachedHostLink: { value: StoredYoutubeSession | null; expiresAt: number } | null = null;
+
 async function loadStoredLink(env: YoutubeEnv): Promise<StoredYoutubeSession | null> {
+  if (cachedHostLink && Date.now() < cachedHostLink.expiresAt) {
+    return cachedHostLink.value;
+  }
   const obj = await env.PARTYO_BUCKET.get(TOKEN_STORE_KEY);
-  if (!obj) return null;
+  if (!obj) {
+    cachedHostLink = { value: null, expiresAt: Date.now() + LINK_CACHE_TTL_MS };
+    return null;
+  }
   try {
-    return (await obj.json()) as StoredYoutubeSession;
+    const parsed = (await obj.json()) as StoredYoutubeSession;
+    cachedHostLink = { value: parsed, expiresAt: Date.now() + LINK_CACHE_TTL_MS };
+    return parsed;
   } catch {
     return null;
   }
@@ -61,10 +72,12 @@ async function saveStoredLink(env: YoutubeEnv, record: StoredYoutubeSession): Pr
   await env.PARTYO_BUCKET.put(TOKEN_STORE_KEY, JSON.stringify(record), {
     httpMetadata: { contentType: 'application/json; charset=utf-8' },
   });
+  cachedHostLink = { value: record, expiresAt: Date.now() + LINK_CACHE_TTL_MS };
 }
 
 export async function disconnectYoutube(env: YoutubeEnv): Promise<void> {
   await env.PARTYO_BUCKET.delete(TOKEN_STORE_KEY);
+  cachedHostLink = { value: null, expiresAt: Date.now() + LINK_CACHE_TTL_MS };
 }
 
 export async function getYoutubeStatus(

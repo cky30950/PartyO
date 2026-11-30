@@ -100,7 +100,7 @@ export function PlaylistTab({
     if (!yt) return;
     if (yt === 'connected') {
       toast.success('已成功連結主辦人 YouTube Music 帳號！');
-      fetchYoutubeStatus(mediaApiBase).then(setStatus).catch(() => {});
+      fetchYoutubeStatus(mediaApiBase, true).then(setStatus).catch(() => {});
     } else if (yt === 'error') {
       toast.error('YouTube Music 授權失敗，請檢查 Redirect URI 與測試使用者設定');
     }
@@ -135,7 +135,7 @@ export function PlaylistTab({
     if (!ok) return;
     try {
       await disconnectHostYoutube(mediaApiBase, currentUser);
-      const next = await fetchYoutubeStatus(mediaApiBase);
+      const next = await fetchYoutubeStatus(mediaApiBase, true);
       setStatus(next);
       toast.success('已解除 YouTube Music 帳號連結');
     } catch (err) {

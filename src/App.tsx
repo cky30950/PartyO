@@ -21,6 +21,7 @@ import {
   adminSetRsvpApproval,
   adminUpdateGuestStatus,
   collectPastGuestsWithEmail,
+  fetchAllPartiesOnce,
   listRecentParties,
   readCachedAppTheme,
   readCachedHostPaymentProfile,
@@ -165,19 +166,32 @@ export function App() {
   }, [isAdmin]);
 
   useEffect(() => {
-    if (partyId && !isAdmin) return;
-    setListSyncError('');
-    const unsub = subscribeAllParties(
-      (list) => {
-        setListSyncError('');
-        setRecentParties(list);
-      },
-      (err) => {
-        setListSyncError(err.message || '無法讀取雲端派對列表');
-        refreshList();
-      }
-    );
-    return () => unsub();
+    if (!partyId) {
+      setListSyncError('');
+      const unsub = subscribeAllParties(
+        (list) => {
+          setListSyncError('');
+          setRecentParties(list);
+        },
+        (err) => {
+          setListSyncError(err.message || '無法讀取雲端派對列表');
+          refreshList();
+        }
+      );
+      return () => unsub();
+    }
+    if (!isAdmin) return;
+    let cancelled = false;
+    fetchAllPartiesOnce()
+      .then((list) => {
+        if (!cancelled) setRecentParties(list);
+      })
+      .catch(() => {
+        if (!cancelled) refreshList();
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [partyId, isAdmin, refreshList]);
 
   const pastGuests = useMemo(

@@ -15,9 +15,20 @@ export function normalizeApiBase(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
+const MEDIA_API_CACHE_KEY = 'partyo_media_api_base_v1';
+
+export function readCachedMediaApiBase(): string {
+  try {
+    const cached = normalizeApiBase(localStorage.getItem(MEDIA_API_CACHE_KEY) || '');
+    if (cached) return cached;
+  } catch {
+    // ignore storage errors
+  }
+  return ENV_MEDIA_API_BASE;
+}
+
 /**
- * 監聽雲端儲存的 Cloudflare Worker 網址（/appSettings/mediaApiBase），
- * 若未設定則退回環境變數 VITE_MEDIA_API_BASE。
+ * 監聽雲端儲存的媒體伺服器網址（/appSettings/mediaApiBase），並同步快取至 localStorage
  */
 export function subscribeMediaApiBase(onChange: (apiBase: string) => void): () => void {
   const apiRef = ref(rtdb, 'appSettings/mediaApiBase');
@@ -26,10 +37,16 @@ export function subscribeMediaApiBase(onChange: (apiBase: string) => void): () =
     (snap) => {
       const val = snap.val();
       const fromCloud = typeof val === 'string' ? normalizeApiBase(val) : '';
-      onChange(fromCloud || ENV_MEDIA_API_BASE);
+      const resolved = fromCloud || ENV_MEDIA_API_BASE;
+      try {
+        localStorage.setItem(MEDIA_API_CACHE_KEY, resolved);
+      } catch {
+        // ignore storage errors
+      }
+      onChange(resolved);
     },
     () => {
-      onChange(ENV_MEDIA_API_BASE);
+      onChange(readCachedMediaApiBase());
     }
   );
 }
@@ -37,6 +54,15 @@ export function subscribeMediaApiBase(onChange: (apiBase: string) => void): () =
 export async function saveMediaApiBase(rawUrl: string): Promise<void> {
   const normalized = normalizeApiBase(rawUrl);
   await set(ref(rtdb, 'appSettings/mediaApiBase'), normalized);
+  try {
+    if (normalized) {
+      localStorage.setItem(MEDIA_API_CACHE_KEY, normalized);
+    } else {
+      localStorage.removeItem(MEDIA_API_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**

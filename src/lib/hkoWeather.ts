@@ -54,10 +54,35 @@ const HKO_FND_URL =
 const HKO_WARNSUM_URL =
   'https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=tc';
 
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 分鐘快取
+const FND_CACHE_TTL_MS = 20 * 60 * 1000; // 九天預報快取 20 分鐘
+const WARN_CACHE_TTL_MS = 10 * 60 * 1000; // 天氣警告快取 10 分鐘
+const FND_STORAGE_KEY = 'partyo_hko_fnd_v1';
+const WARN_STORAGE_KEY = 'partyo_hko_warnsum_v1';
 
 let cachedFnd: { data: HkoForecastDay[]; updateTime?: string; fetchedAt: number } | null = null;
 let cachedWarnings: { data: HkoWarningItem[]; fetchedAt: number } | null = null;
+
+function readLocalCache<T extends { fetchedAt: number }>(key: string, ttlMs: number): T | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as T;
+    if (parsed && typeof parsed.fetchedAt === 'number' && Date.now() - parsed.fetchedAt < ttlMs) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeLocalCache<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 /**
  * 將活動開始時間轉為香港時區的 YYYYMMDD 字串
@@ -102,7 +127,10 @@ async function fetchHkoNineDayForecast(): Promise<{
   data: HkoForecastDay[];
   updateTime?: string;
 }> {
-  if (cachedFnd && Date.now() - cachedFnd.fetchedAt < CACHE_TTL_MS) {
+  if (!cachedFnd) {
+    cachedFnd = readLocalCache(FND_STORAGE_KEY, FND_CACHE_TTL_MS);
+  }
+  if (cachedFnd && Date.now() - cachedFnd.fetchedAt < FND_CACHE_TTL_MS) {
     return { data: cachedFnd.data, updateTime: cachedFnd.updateTime };
   }
   const res = await fetch(HKO_FND_URL);
@@ -126,11 +154,15 @@ async function fetchHkoNineDayForecast(): Promise<{
     }));
 
   cachedFnd = { data: list, updateTime: json.updateTime, fetchedAt: Date.now() };
+  writeLocalCache(FND_STORAGE_KEY, cachedFnd);
   return { data: list, updateTime: json.updateTime };
 }
 
 async function fetchHkoWarnings(): Promise<HkoWarningItem[]> {
-  if (cachedWarnings && Date.now() - cachedWarnings.fetchedAt < CACHE_TTL_MS) {
+  if (!cachedWarnings) {
+    cachedWarnings = readLocalCache(WARN_STORAGE_KEY, WARN_CACHE_TTL_MS);
+  }
+  if (cachedWarnings && Date.now() - cachedWarnings.fetchedAt < WARN_CACHE_TTL_MS) {
     return cachedWarnings.data;
   }
   const res = await fetch(HKO_WARNSUM_URL);
@@ -147,6 +179,7 @@ async function fetchHkoWarnings(): Promise<HkoWarningItem[]> {
     .filter((w) => w.actionCode !== 'CANCEL' && Boolean(w.name));
 
   cachedWarnings = { data: warnings, fetchedAt: Date.now() };
+  writeLocalCache(WARN_STORAGE_KEY, cachedWarnings);
   return warnings;
 }
 

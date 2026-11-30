@@ -36,6 +36,17 @@ interface GooglePlaceDetailsResponse {
   formattedAddress?: string;
 }
 
+const autocompleteCache = new Map<string, PlaceSuggestion[]>();
+const placeDetailCache = new Map<string, string>();
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxSize = 80): void {
+  if (cache.size >= maxSize) {
+    const firstKey = cache.keys().next().value;
+    if (firstKey !== undefined) cache.delete(firstKey);
+  }
+  cache.set(key, value);
+}
+
 function createSessionToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -151,6 +162,17 @@ export function PlaceAutocomplete({
       return;
     }
 
+    const cacheKey = q.toLowerCase();
+    const cachedSuggestions = autocompleteCache.get(cacheKey);
+    if (cachedSuggestions) {
+      setSuggestions(cachedSuggestions);
+      setActiveIndex(-1);
+      setApiError('');
+      setLoading(false);
+      setOpen(true);
+      return;
+    }
+
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoading(true);
@@ -161,6 +183,7 @@ export function PlaceAutocomplete({
           sessionTokenRef.current,
           controller.signal
         );
+        setBoundedCache(autocompleteCache, cacheKey, results);
         setSuggestions(results);
         setActiveIndex(-1);
         setOpen(true);
@@ -190,6 +213,12 @@ export function PlaceAutocomplete({
     setOpen(false);
     setSuggestions([]);
 
+    const cachedAddr = placeDetailCache.get(place.placeId);
+    if (cachedAddr) {
+      onChangeAddress(cachedAddr);
+      return;
+    }
+
     const currentToken = sessionTokenRef.current;
     sessionTokenRef.current = createSessionToken();
 
@@ -197,6 +226,7 @@ export function PlaceAutocomplete({
     try {
       const formatted = await fetchPlaceFormattedAddress(place.placeId, currentToken);
       if (formatted) {
+        setBoundedCache(placeDetailCache, place.placeId, formatted);
         onChangeAddress(formatted);
       }
     } finally {

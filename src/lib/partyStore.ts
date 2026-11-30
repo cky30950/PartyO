@@ -440,6 +440,35 @@ export function subscribeParty(
   );
 }
 
+const ALL_PARTIES_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedAllParties: { data: Party[]; expiresAt: number } | null = null;
+
+/**
+ * 單次讀取所有派對並快取 5 分鐘（供單一活動頁彙整歷次參加者，避免長期全庫監聽）
+ */
+export async function fetchAllPartiesOnce(forceRefresh = false): Promise<Party[]> {
+  if (!forceRefresh && cachedAllParties && Date.now() < cachedAllParties.expiresAt) {
+    return cachedAllParties.data;
+  }
+  const snap = await get(ref(rtdb, 'parties'));
+  if (!snap.exists()) {
+    writeRecentMap({});
+    cachedAllParties = { data: [], expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
+    return [];
+  }
+  const rawMap = snap.val() as Record<string, Partial<Party>>;
+  const normalizedMap: Record<string, Party> = {};
+  for (const [id, item] of Object.entries(rawMap)) {
+    if (item) normalizedMap[id] = normalizeParty(item, id);
+  }
+  writeRecentMap(normalizedMap);
+  const sorted = Object.values(normalizedMap).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt)
+  );
+  cachedAllParties = { data: sorted, expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
+  return sorted;
+}
+
 /**
  * 主辦人首頁即時監聽雲端所有派對列表（跨裝置即時同步）
  */
@@ -453,6 +482,7 @@ export function subscribeAllParties(
     (snap) => {
       if (!snap.exists()) {
         writeRecentMap({});
+        cachedAllParties = { data: [], expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
         onData([]);
         return;
       }
@@ -465,6 +495,7 @@ export function subscribeAllParties(
       const sorted = Object.values(normalizedMap).sort((a, b) =>
         b.updatedAt.localeCompare(a.updatedAt)
       );
+      cachedAllParties = { data: sorted, expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
       onData(sorted);
     },
     (err) => {
