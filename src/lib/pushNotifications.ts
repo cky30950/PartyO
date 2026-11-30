@@ -29,6 +29,46 @@ export function isStandalonePwa(): boolean {
   return navStandalone || mqStandalone;
 }
 
+export type PushDeviceKind =
+  | 'ios-inapp'
+  | 'ios-safari'
+  | 'ios-other-browser'
+  | 'ios-pwa'
+  | 'android-inapp'
+  | 'android'
+  | 'macos-safari'
+  | 'desktop';
+
+export function isInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|Line\/|MicroMessenger|WhatsApp|Snapchat/i.test(ua);
+}
+
+export function detectPushDeviceKind(): PushDeviceKind {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent || '';
+  const inApp = isInAppBrowser();
+
+  if (isIosDevice()) {
+    if (isStandalonePwa()) return 'ios-pwa';
+    if (inApp) return 'ios-inapp';
+    // iOS 上 CriOS = Chrome, FxiOS = Firefox, EdgiOS = Edge
+    if (/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua)) return 'ios-other-browser';
+    return 'ios-safari';
+  }
+
+  if (/Android/i.test(ua)) {
+    return inApp ? 'android-inapp' : 'android';
+  }
+
+  if (/Macintosh/i.test(ua) && /Safari/i.test(ua) && !/Chrome|Chromium|Edg/i.test(ua)) {
+    return 'macos-safari';
+  }
+
+  return 'desktop';
+}
+
 export function detectPushPlatform(): 'ios-pwa' | 'android' | 'desktop' {
   if (isIosDevice()) return 'ios-pwa';
   if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '')) {
