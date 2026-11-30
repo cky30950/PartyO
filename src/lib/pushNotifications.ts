@@ -271,7 +271,7 @@ export async function sendTestPushNotification(params: {
     body: '手機推送通知運作正常！開局前及主辦人更新置頂公告時會收到類似提醒。',
     icon: `${appOrigin}icon-192.png`,
     badge: `${appOrigin}icon-192.png`,
-    tag: `partyo-test-${params.partyId}`,
+    tag: `partyo-test-${params.partyId}-${Date.now()}`,
     data: { url: `${appOrigin}?p=${encodeURIComponent(params.partyId)}` },
   };
 
