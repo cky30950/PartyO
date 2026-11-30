@@ -129,7 +129,7 @@ export function PartyDashboard({
   async function handleShare() {
     const outcome = await shareTextOrUrl({
       title: party.title,
-      text: `${party.title} — 報名、加日曆與費用分攤`,
+      text: `${party.title} — 報名及一鍵加日曆`,
       url: shareUrl,
     });
     if (outcome === 'shared' || outcome === 'cancelled') return;

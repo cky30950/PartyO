@@ -146,7 +146,7 @@ export function buildGoogleCalendarUrl(party: Party, shareUrl = ''): string {
     party.description.trim(),
     !hasEndTime(party.endTime) ? '註：活動未指定結束時間' : '',
     party.hostName ? `搞手：${party.hostName}` : '',
-    shareUrl ? `活動報名及費用分攤頁面：${shareUrl}` : '',
+    shareUrl ? `活動詳情及報名頁面：${shareUrl}` : '',
   ].filter(Boolean);
 
   const params = new URLSearchParams({
