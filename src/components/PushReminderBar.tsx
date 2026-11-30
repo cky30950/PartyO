@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { Bell, BellOff, BellRing, KeyRound, Smartphone, LogIn } from 'lucide-react';
+import { Bell, BellOff, BellRing, KeyRound, Smartphone, LogIn, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   disablePartyPushNotification,
@@ -11,6 +11,7 @@ import {
   isStandalonePwa,
   listenForegroundPush,
   saveCloudVapidKey,
+  sendTestPushNotification,
   subscribeCloudVapidKey,
   subscribePartyPushCount,
   subscribeSelfPushStatus,
@@ -18,6 +19,7 @@ import {
 
 interface PushReminderBarProps {
   partyId: string;
+  partyTitle?: string;
   isAdmin: boolean;
   currentUser: User | null;
   authBusy: boolean;
@@ -36,6 +38,7 @@ function readCachedVapidKey(): string {
 
 export function PushReminderBar({
   partyId,
+  partyTitle,
   isAdmin,
   currentUser,
   authBusy,
@@ -131,6 +134,20 @@ export function PushReminderBar({
       toast.success('已取消此活動的手機推送通知');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '取消推送通知失敗';
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestPush() {
+    if (!isAdmin) return;
+    setBusy(true);
+    try {
+      await sendTestPushNotification({ partyId, partyTitle });
+      toast.success('已發送測試通知，請留意裝置通知列');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '測試通知發送失敗';
       toast.error(msg);
     } finally {
       setBusy(false);
@@ -235,7 +252,18 @@ export function PushReminderBar({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleTestPush}
+                className="inline-flex items-center gap-1 rounded-xl bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-200 disabled:opacity-60"
+              >
+                <Send className="h-3.5 w-3.5" />
+                測試通知
+              </button>
+            ) : null}
             {!currentUser ? (
               <button
                 type="button"

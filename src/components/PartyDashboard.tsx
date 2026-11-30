@@ -391,6 +391,7 @@ export function PartyDashboard({
         {!ended && activeTab === 'rsvp' ? (
           <PushReminderBar
             partyId={party.id}
+            partyTitle={party.title}
             isAdmin={isAdmin}
             currentUser={currentUser}
             authBusy={authBusy}

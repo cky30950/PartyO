@@ -245,6 +245,53 @@ export async function disablePartyPushNotification(partyId: string, uid: string)
   await remove(ref(rtdb, `partyPushTokens/${partyId}/${uid}`));
 }
 
+/**
+ * 僅供管理員測試本機／手機系統通知列是否能正常彈出通知
+ */
+export async function sendTestPushNotification(params: {
+  partyId: string;
+  partyTitle?: string;
+}): Promise<void> {
+  if (!isBrowserPushAvailable()) {
+    throw new Error('此瀏覽器或裝置模式不支援通知功能');
+  }
+  const permission =
+    Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
+  if (permission !== 'granted') {
+    throw new Error('尚未允許通知權限，請先允許通知或到系統設定開啟');
+  }
+
+  const appOrigin = `${window.location.origin}/`;
+  const title = params.partyTitle
+    ? `🔔 測試通知：${params.partyTitle}`
+    : '🔔 PartyO 推送通知測試';
+  const options: NotificationOptions = {
+    body: '手機推送通知運作正常！開局前及主辦人更新置頂公告時會收到類似提醒。',
+    icon: `${appOrigin}icon-192.png`,
+    badge: `${appOrigin}icon-192.png`,
+    tag: `partyo-test-${params.partyId}`,
+    data: { url: `${appOrigin}?p=${encodeURIComponent(params.partyId)}` },
+  };
+
+  try {
+    const swUrl = new URL('./firebase-messaging-sw.js', window.location.href).href;
+    const swScope = new URL('./firebase-cloud-messaging-push-scope/', window.location.href).href;
+    let reg = await navigator.serviceWorker.getRegistration(swScope);
+    if (!reg) {
+      reg = await navigator.serviceWorker.register(swUrl, {
+        scope: swScope,
+        updateViaCache: 'none',
+      });
+    }
+    reg = await waitForServiceWorkerActive(reg);
+    await reg.showNotification(title, options);
+  } catch {
+    new Notification(title, options);
+  }
+}
+
 export async function fetchSelfPushRecord(partyId: string, uid: string): Promise<PushTokenRecord | null> {
   const snap = await get(ref(rtdb, `partyPushTokens/${partyId}/${uid}`));
   return snap.exists() ? (snap.val() as PushTokenRecord) : null;
