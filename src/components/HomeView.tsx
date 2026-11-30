@@ -190,7 +190,9 @@ export function HomeView({
         ...(defaultPay?.fpsQrImage ? { fpsQrImage: defaultPay.fpsQrImage } : {}),
         guests: [
           {
-            id: hostId,
+            id: currentUser?.uid || hostId,
+            ...(currentUser?.uid ? { uid: currentUser.uid } : {}),
+            ...(currentUser?.email ? { email: currentUser.email.trim().toLowerCase() } : {}),
             name: `${hostName.trim()}（搞手）`,
             isHost: true,
             status: 'going',

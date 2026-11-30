@@ -132,6 +132,17 @@ export function RsvpTab({
   const [pastGuestQuery, setPastGuestQuery] = useState('');
   const [showPastGuests, setShowPastGuests] = useState(false);
 
+  const isCurrentAdminInParty = useMemo(() => {
+    if (!isAdmin || !currentUser) return true;
+    const myEmail = (currentUser.email || '').trim().toLowerCase();
+    return approvedGuests.some(
+      (g) =>
+        g.uid === currentUser.uid ||
+        g.id === currentUser.uid ||
+        (myEmail && (g.email || '').trim().toLowerCase() === myEmail)
+    );
+  }, [isAdmin, currentUser, approvedGuests]);
+
   // 篩選出尚未加入目前活動的曾參加者（依 Email 或 UID 比對）
   const availablePastGuests = useMemo(() => {
     if (!isAdmin || pastGuests.length === 0) return [];
@@ -204,7 +215,9 @@ export function RsvpTab({
     if (!isAdmin || hasHostInList || !party.hostName.trim()) return;
     const now = new Date().toISOString();
     const hostGuest: Guest = {
-      id: generateId('g'),
+      id: currentUser?.uid || generateId('g'),
+      ...(currentUser?.uid ? { uid: currentUser.uid } : {}),
+      ...(currentUser?.email ? { email: currentUser.email.trim().toLowerCase() } : {}),
       name: `${party.hostName.trim()}（搞手）`,
       isHost: true,
       status: 'going',
@@ -219,15 +232,57 @@ export function RsvpTab({
     toast.success('已將搞手加回名單');
   }
 
+  async function handleAdminJoinSelf(status: RsvpStatus = 'going') {
+    if (!isAdmin || !currentUser || isCurrentAdminInParty) return;
+    const adminEmail = (currentUser.email || '').trim().toLowerCase();
+    const displayName =
+      currentUser.displayName?.trim() ||
+      adminEmail.split('@')[0] ||
+      '管理員';
+    const newGuest: Guest = {
+      id: currentUser.uid,
+      uid: currentUser.uid,
+      ...(adminEmail ? { email: adminEmail } : {}),
+      name: displayName,
+      status,
+      approvalStatus: 'approved',
+      note: '',
+      updatedAt: new Date().toISOString(),
+    };
+    await onUpdateParty({
+      ...party,
+      guests: [...party.guests, newGuest],
+    });
+    toast.success(`已將你加入名單並記錄電郵（${adminEmail || displayName}）`);
+  }
+
   async function handleAdminAddGuest(e: FormEvent) {
     e.preventDefault();
     if (!isAdmin) return;
     const trimmed = adminAddName.trim();
     if (!trimmed) return;
-    const cleanEmail = adminAddEmail.trim().toLowerCase();
+    let cleanEmail = adminAddEmail.trim().toLowerCase();
+    let matchedUid: string | undefined;
+
+    // 若管理員手動輸入自己名字參加別的管理員的活動，自動補上記錄其管理員 Email 與 UID
+    if (!cleanEmail && currentUser?.email && !isCurrentAdminInParty) {
+      const selfEmail = currentUser.email.trim().toLowerCase();
+      const selfDisplay = (currentUser.displayName || '').trim().toLowerCase();
+      const selfPrefix = selfEmail.split('@')[0];
+      const lowerName = trimmed.toLowerCase();
+      if (
+        (selfDisplay && lowerName === selfDisplay) ||
+        lowerName === selfPrefix ||
+        lowerName === selfEmail
+      ) {
+        cleanEmail = selfEmail;
+        matchedUid = currentUser.uid;
+      }
+    }
 
     const newGuest: Guest = {
-      id: generateId('g'),
+      id: matchedUid || generateId('g'),
+      ...(matchedUid ? { uid: matchedUid } : {}),
       name: trimmed,
       ...(cleanEmail ? { email: cleanEmail } : {}),
       status: adminAddStatus,
@@ -732,6 +787,33 @@ export function RsvpTab({
       {/* 報名區塊：主辦人可手動加人或從曾參加過的朋友一鍵加入；一般訪客須登入 Google 帳號報名 */}
       {isAdmin ? (
         <section className="rounded-3xl bg-white p-5 shadow-sm ring-1 ring-slate-200/80">
+          {currentUser?.email && !isCurrentAdminInParty ? (
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50/80 px-3.5 py-2.5 ring-1 ring-emerald-200">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-emerald-900">你尚未在此活動名單內</p>
+                <p className="truncate text-[11px] text-emerald-700">
+                  一鍵加入將自動記錄你的管理員電郵：{currentUser.email}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleAdminJoinSelf('going')}
+                  className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  ＋ 我也要參加
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdminJoinSelf('maybe')}
+                  className="rounded-xl bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 transition hover:bg-emerald-50"
+                >
+                  未定
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
               <UserPlus className="h-4 w-4 text-brand-600" />
