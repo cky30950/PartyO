@@ -43,6 +43,8 @@ import {
   buildShortPartyUrl,
 } from './lib/calendar';
 import { fireConfetti } from './lib/celebrate';
+import { readCachedMediaApiBase } from './lib/mediaApi';
+import { notifyAdminsOnRsvp } from './lib/pushNotifications';
 import { applyThemeToDocument, getThemeTokens } from './lib/themes';
 import { HomeView } from './components/HomeView';
 import { PartyDashboard } from './components/PartyDashboard';
@@ -304,6 +306,23 @@ export function App() {
     setParty(optimistic);
     await upsertSelfRsvp(party.id, entry);
     refreshList();
+    void user
+      .getIdToken()
+      .then((idToken) =>
+        notifyAdminsOnRsvp({
+          apiBase: readCachedMediaApiBase(),
+          idToken,
+          partyId: party.id,
+          partyTitle: party.title,
+          guestName: entry.name,
+          status: entry.status,
+          identityOrIg: entry.identityOrIg,
+          note: entry.note,
+          updatedAt: entry.updatedAt,
+          isUpdate: Boolean(existing),
+        })
+      )
+      .catch(() => {});
   }
 
   async function handleAdminChangeGuestStatus(guestId: string, nextStatus: RsvpStatus) {

@@ -209,8 +209,9 @@ export async function enablePartyPushNotification(params: {
   email?: string | null;
   name?: string | null;
   vapidKey: string;
+  isAdmin?: boolean;
 }): Promise<string> {
-  const { partyId, uid, email, name, vapidKey } = params;
+  const { partyId, uid, email, name, vapidKey, isAdmin } = params;
   const cleanVapid = vapidKey.trim();
   if (!cleanVapid) {
     throw new Error('尚未設定手機推送通知金鑰（VAPID Key）');
@@ -278,7 +279,47 @@ export async function enablePartyPushNotification(params: {
   };
 
   await set(ref(rtdb, `partyPushTokens/${partyId}/${uid}`), record);
+  if (isAdmin) {
+    await set(ref(rtdb, `adminPushTokens/${uid}`), record).catch(() => {});
+  }
   return token;
+}
+
+export async function notifyAdminsOnRsvp(params: {
+  apiBase: string;
+  idToken: string;
+  partyId: string;
+  partyTitle: string;
+  guestName: string;
+  status: string;
+  identityOrIg?: string;
+  note?: string;
+  updatedAt: string;
+  isUpdate: boolean;
+}): Promise<void> {
+  const base = params.apiBase.trim().replace(/\/+$/, '');
+  if (!base || !params.idToken) return;
+  try {
+    await fetch(`${base}/api/push/notify-rsvp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        partyId: params.partyId,
+        partyTitle: params.partyTitle,
+        guestName: params.guestName,
+        status: params.status,
+        identityOrIg: params.identityOrIg || '',
+        note: params.note || '',
+        updatedAt: params.updatedAt,
+        isUpdate: params.isUpdate,
+      }),
+    });
+  } catch {
+    // ignore push notification error
+  }
 }
 
 export async function disablePartyPushNotification(partyId: string, uid: string): Promise<void> {

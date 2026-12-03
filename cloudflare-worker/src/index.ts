@@ -10,11 +10,15 @@ import {
   removeTrackFromYoutubePlaylist,
   searchYoutubeMusicTracks,
 } from './youtube';
+import { notifyAdminsOfRsvp } from './fcm';
 
 export interface Env {
   PARTYO_BUCKET: R2Bucket;
   AI: Ai;
   FIREBASE_PROJECT_ID: string;
+  FIREBASE_DATABASE_URL?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  PARTYO_APP_URL?: string;
   ADMIN_EMAILS: string;
   WORKERS_AI_MODEL?: string;
   YOUTUBE_CLIENT_ID?: string;
@@ -567,6 +571,37 @@ export default {
 
       if (request.method === 'POST' && pathname === '/api/receipts/scan') {
         return await handleReceiptScan(request, env, url);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/push/notify-rsvp') {
+        const user = await verifyFirebaseAuth(request, env);
+        const body = (await request.json().catch(() => ({}))) as {
+          partyId?: string;
+          partyTitle?: string;
+          guestName?: string;
+          status?: string;
+          identityOrIg?: string;
+          note?: string;
+          updatedAt?: string;
+          isUpdate?: boolean;
+        };
+        const partyId = sanitizeSegment(body.partyId || '', '');
+        if (!partyId || partyId.length < 4 || !body.guestName?.trim()) {
+          return jsonResponse(env, { error: '缺少有效的活動或報名資料' }, 400);
+        }
+        const result = await notifyAdminsOfRsvp(env, {
+          partyId,
+          partyTitle: (body.partyTitle || '派對活動').trim().slice(0, 80),
+          guestUid: user.uid,
+          guestName: body.guestName.trim().slice(0, 60),
+          status: body.status || 'going',
+          identityOrIg: body.identityOrIg,
+          note: body.note,
+          updatedAt: body.updatedAt,
+          isUpdate: Boolean(body.isUpdate),
+          appOrigin: request.headers.get('Origin') || '',
+        });
+        return jsonResponse(env, { ok: true, ...result });
       }
 
       // YouTube Music（YouTube Data API v3）路由

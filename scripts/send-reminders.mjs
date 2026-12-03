@@ -149,28 +149,92 @@ async function sendMulticastAndCleanup({
 
 async function run() {
   const now = new Date();
-  const [partiesSnap, tokensSnap, sentSnap] = await Promise.all([
+  const [partiesSnap, tokensSnap, adminTokensSnap, adminsSnap, sentSnap] = await Promise.all([
     db.ref('parties').once('value'),
     db.ref('partyPushTokens').once('value'),
+    db.ref('adminPushTokens').once('value'),
+    db.ref('adminConfig/admins').once('value'),
     db.ref('partyRemindersSent').once('value'),
   ]);
 
   const parties = partiesSnap.val() || {};
   const allTokens = tokensSnap.val() || {};
+  const globalAdminTokens = adminTokensSnap.val() || {};
+  const cloudAdmins = adminsSnap.val() || {};
   const allSent = sentSnap.val() || {};
 
+  const adminEmails = new Set(['cky30950@gmail.com']);
+  for (const [k, v] of Object.entries(cloudAdmins)) {
+    if (v === true) adminEmails.add(k.replace(/,/g, '.').trim().toLowerCase());
+  }
+
+  const STATUS_LABELS = { going: '出席', maybe: '未定', declined: '唔得閒' };
   let totalSentCount = 0;
 
   for (const [partyId, party] of Object.entries(parties)) {
     if (!party || party.manuallyEnded) continue;
 
+    const sentForParty = allSent[partyId] || {};
     const partyTokensMap = allTokens[partyId] || {};
+
+    // 0. 補漏推播：48 小時內有新參加者報名／更新且尚未通知管理員時，補發推播給所有管理員
+    const rsvpsMap = party.rsvps || {};
+    const notifiedRsvps = sentForParty.rsvpNotified || {};
+    const adminTokenMap = new Map();
+    for (const [uid, rec] of Object.entries(globalAdminTokens)) {
+      if (rec && typeof rec.token === 'string' && rec.token.trim()) {
+        adminTokenMap.set(rec.token.trim(), [uid, rec]);
+      }
+    }
+    for (const [uid, rec] of Object.entries(partyTokensMap)) {
+      const email = (rec?.email || '').trim().toLowerCase();
+      if (rec && typeof rec.token === 'string' && rec.token.trim() && adminEmails.has(email)) {
+        adminTokenMap.set(rec.token.trim(), [uid, rec]);
+      }
+    }
+    const adminTokenEntries = Array.from(adminTokenMap.values());
+
+    if (adminTokenEntries.length > 0) {
+      for (const [guestUid, rsvp] of Object.entries(rsvpsMap)) {
+        if (!rsvp || !rsvp.updatedAt || notifiedRsvps[guestUid] === rsvp.updatedAt) continue;
+        const rsvpDate = new Date(rsvp.updatedAt);
+        const hoursAgo = Number.isNaN(rsvpDate.getTime())
+          ? Infinity
+          : (now.getTime() - rsvpDate.getTime()) / (1000 * 60 * 60);
+        if (hoursAgo < -0.1 || hoursAgo > 48) continue;
+
+        const targetAdmins = adminTokenEntries.filter(([uid]) => uid !== guestUid);
+        if (targetAdmins.length === 0) continue;
+
+        const statusLabel = STATUS_LABELS[rsvp.status] || '報名';
+        const parts = [
+          `${rsvp.name || '參加者'}（${statusLabel}）`,
+          rsvp.identityOrIg ? `身份：${rsvp.identityOrIg}` : '',
+          rsvp.note ? `備註：${rsvp.note}` : '',
+        ].filter(Boolean);
+
+        const result = await sendMulticastAndCleanup({
+          partyId,
+          partyTitle: party.title,
+          tokenEntries: targetAdmins,
+          title: `🎉 參加者報名：${party.title}`,
+          body: truncateText(parts.join(' · '), 160),
+          tag: `partyo-${partyId}-rsvp-${guestUid}-${rsvp.updatedAt}`,
+          label: '新報名通知管理員',
+        });
+        if (result.successCount > 0) {
+          totalSentCount += result.successCount;
+          await db
+            .ref(`partyRemindersSent/${partyId}/rsvpNotified/${guestUid}`)
+            .set(rsvp.updatedAt);
+        }
+      }
+    }
+
     let tokenEntries = Object.entries(partyTokensMap).filter(
       ([, rec]) => rec && typeof rec.token === 'string' && rec.token.trim().length > 0
     );
     if (tokenEntries.length === 0) continue;
-
-    const sentForParty = allSent[partyId] || {};
 
     // 1. 主辦人置頂公告更新推播（只要 48 小時內有新公告且未曾推播過該版本）
     const announcementText = typeof party.announcement === 'string' ? party.announcement.trim() : '';

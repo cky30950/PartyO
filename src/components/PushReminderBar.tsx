@@ -301,6 +301,7 @@ export function PushReminderBar({
         email: currentUser.email,
         name: currentUser.displayName,
         vapidKey: effectiveVapidKey,
+        isAdmin,
       });
       setSubscribed(true);
       if (typeof window !== 'undefined' && 'Notification' in window) {

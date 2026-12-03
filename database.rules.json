@@ -28,6 +28,13 @@
         }
       }
     },
+    "adminPushTokens": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'cky30950@gmail.com' || root.child('adminConfig/admins/' + auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+      "$uid": {
+        ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'cky30950@gmail.com' || root.child('adminConfig/admins/' + auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['token', 'uid', 'updatedAt']) && newData.child('uid').val() == $uid && newData.child('token').isString())"
+      }
+    },
     "partyRemindersSent": {
       ".read": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'cky30950@gmail.com' || root.child('adminConfig/admins/' + auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
       ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'cky30950@gmail.com' || root.child('adminConfig/admins/' + auth.token.email.toLowerCase().replace('.', ',')).val() == true)"
