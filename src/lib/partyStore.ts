@@ -1,6 +1,7 @@
-import { get, onValue, ref, remove, set, update } from 'firebase/database';
-import { decodeEmailKey, encodeEmailKey, OWNER_EMAIL, rtdb } from './firebase';
+import { get, increment, onValue, ref, remove, set, update } from 'firebase/database';
+import { app, decodeEmailKey, encodeEmailKey, OWNER_EMAIL, rtdb } from './firebase';
 import { isValidAppTheme } from './themes';
+import { buildPartySummary, normalizePartySummary } from './partySummary';
 import type {
   AppTheme,
   ApprovalStatus,
@@ -8,11 +9,23 @@ import type {
   Guest,
   HostPaymentProfile,
   Party,
+  PartySummary,
   PastGuestRecord,
   RsvpStatus,
 } from '../types/party';
 
+export {
+  getAllGuests,
+  getApprovedGuests,
+  getPendingRsvps,
+  getRejectedRsvps,
+  getWaitlistRsvps,
+  isHostGuest,
+} from './partySummary';
+
 const RECENT_CACHE_KEY = 'partyo_recent_parties_v1';
+const SUMMARY_CACHE_KEY = 'partyo_party_summaries_v1';
+const PARTY_CACHE_PREFIX = 'partyo_party_cache_v1:';
 const HOST_PAYMENT_CACHE_KEY = 'partyo_host_payment_profile_v1';
 const APP_THEME_CACHE_KEY = 'partyo_app_theme_v1';
 
@@ -102,61 +115,6 @@ function normalizeParty(raw: Partial<Party> & { id?: string }, fallbackId = ''):
   };
 }
 
-/**
- * 取得已通過審核的正式參加者名單（主辦人手動加入 + 已批准的訪客報名），供正式名單與費用分攤使用
- */
-/**
- * 判斷該參加者是否為活動搞手（相容舊資料名稱結尾含「（搞手）」）
- */
-export function isHostGuest(guest: Pick<Guest, 'isHost' | 'name'>): boolean {
-  return Boolean(guest.isHost || guest.name.includes('（搞手）'));
-}
-
-export function getApprovedGuests(party: Party): Guest[] {
-  const byId = new Map<string, Guest>();
-  for (const g of party.guests ?? []) {
-    byId.set(g.id, { ...g, approvalStatus: g.approvalStatus ?? 'approved' });
-  }
-  const rsvpEntries = Object.values(party.rsvps ?? {})
-    .filter((g) => (g.approvalStatus ?? 'approved') === 'approved')
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-  for (const g of rsvpEntries) {
-    byId.set(g.id, g);
-  }
-  return Array.from(byId.values());
-}
-
-/**
- * 取得待主辦人審核的訪客報名名單
- */
-export function getPendingRsvps(party: Party): Guest[] {
-  return Object.values(party.rsvps ?? {})
-    .filter((g) => g.approvalStatus === 'pending')
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-}
-
-/**
- * 取得候補名單（依申請時間先後排序）
- */
-export function getWaitlistRsvps(party: Party): Guest[] {
-  return Object.values(party.rsvps ?? {})
-    .filter((g) => g.approvalStatus === 'waitlist')
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-}
-
-/**
- * 取得已被拒絕的訪客報名（僅供主辦人檢視或重新批准）
- */
-export function getRejectedRsvps(party: Party): Guest[] {
-  return Object.values(party.rsvps ?? {})
-    .filter((g) => g.approvalStatus === 'rejected')
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-}
-
-export function getAllGuests(party: Party): Guest[] {
-  return getApprovedGuests(party);
-}
-
 export function collectPastGuestsWithEmail(parties: Party[]): PastGuestRecord[] {
   const byEmail = new Map<string, PastGuestRecord>();
   const seenPartyPerEmail = new Map<string, Set<string>>();
@@ -213,32 +171,180 @@ export function collectPastGuestsWithEmail(parties: Party[]): PastGuestRecord[] 
   );
 }
 
-function readRecentMap(): Record<string, Party> {
+/**
+ * 首頁摘要快取（輕量）：只存 PartySummary，唔再將所有派對完整資料
+ * （連 QR 圖片、開支）塞入 localStorage。
+ */
+let summaryMapMemory: Record<string, PartySummary> | null = null;
+
+function readSummaryMap(): Record<string, PartySummary> {
+  if (summaryMapMemory) return summaryMapMemory;
   try {
-    const raw = localStorage.getItem(RECENT_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, Partial<Party>>;
-    const normalized: Record<string, Party> = {};
-    for (const [id, item] of Object.entries(parsed)) {
-      if (item) normalized[id] = normalizeParty(item, id);
+    const raw = localStorage.getItem(SUMMARY_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, Partial<PartySummary>>;
+      const normalized: Record<string, PartySummary> = {};
+      for (const [id, item] of Object.entries(parsed)) {
+        const summary = normalizePartySummary(item, id);
+        if (summary) normalized[id] = summary;
+      }
+      summaryMapMemory = normalized;
+      return normalized;
     }
-    return normalized;
   } catch {
-    return {};
+    // fall through to legacy migration
   }
-}
-
-function writeRecentMap(map: Record<string, Party>): void {
+  // 一次性遷移舊版完整派對快取：抽出摘要後刪走舊 key，之後唔再 parse 大 JSON。
   try {
-    localStorage.setItem(RECENT_CACHE_KEY, JSON.stringify(map));
+    const legacyRaw = localStorage.getItem(RECENT_CACHE_KEY);
+    if (!legacyRaw) {
+      summaryMapMemory = {};
+      return summaryMapMemory;
+    }
+    const parsed = JSON.parse(legacyRaw) as Record<string, Partial<Party>>;
+    const migrated: Record<string, PartySummary> = {};
+    for (const [id, item] of Object.entries(parsed)) {
+      if (item) migrated[id] = buildPartySummary(normalizeParty(item, id));
+    }
+    if (writeSummaryMap(migrated)) {
+      localStorage.removeItem(RECENT_CACHE_KEY);
+    }
+    return migrated;
   } catch {
-    // Ignore storage quota errors
+    summaryMapMemory = {};
+    return summaryMapMemory;
   }
 }
 
-export function listRecentParties(): Party[] {
-  const map = readRecentMap();
-  return Object.values(map).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+let lastSummaryCacheJson = '';
+
+function writeSummaryMap(map: Record<string, PartySummary>): boolean {
+  summaryMapMemory = map;
+  try {
+    const json = JSON.stringify(map);
+    if (json === lastSummaryCacheJson) return true;
+    localStorage.setItem(SUMMARY_CACHE_KEY, json);
+    lastSummaryCacheJson = json;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function upsertCachedSummary(summary: PartySummary): void {
+  const map = readSummaryMap();
+  const existing = map[summary.id];
+  if (existing && JSON.stringify(existing) === JSON.stringify(summary)) return;
+  map[summary.id] = summary;
+  writeSummaryMap(map);
+}
+
+function removeCachedSummary(partyId: string): void {
+  const map = readSummaryMap();
+  if (!(partyId in map)) return;
+  delete map[partyId];
+  writeSummaryMap(map);
+}
+
+export function listCachedPartySummaries(): PartySummary[] {
+  return Object.values(readSummaryMap()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt)
+  );
+}
+
+/**
+ * 單一派對快取：只保留最近開啟／儲存嗰個活動嘅完整資料，
+ * 令再次入同一活動時可以即時顯示，唔使等雲端 snapshot。
+ */
+export function readCachedParty(partyId: string): Party | null {
+  try {
+    const raw = localStorage.getItem(PARTY_CACHE_PREFIX + partyId);
+    if (raw) {
+      const party = normalizeParty(JSON.parse(raw) as Partial<Party>, partyId);
+      return party.id === partyId ? party : null;
+    }
+  } catch {
+    // ignore corrupted cache
+  }
+  // 舊版快取可能仲有呢個活動：抽出嚟用，順手觸發摘要遷移。
+  try {
+    const legacyRaw = localStorage.getItem(RECENT_CACHE_KEY);
+    if (!legacyRaw) return null;
+    const parsed = JSON.parse(legacyRaw) as Record<string, Partial<Party>>;
+    const item = parsed[partyId];
+    readSummaryMap(); // 遷移並刪走舊 key
+    if (!item) return null;
+    const party = normalizeParty(item, partyId);
+    writeCachedParty(party, true);
+    return party;
+  } catch {
+    return null;
+  }
+}
+
+let cachedPartyWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let lastCachedPartyKey = '';
+
+function writeCachedParty(party: Party, immediate = false): void {
+  const key = `${party.id}:${party.updatedAt}:${JSON.stringify(party).length}`;
+  if (key === lastCachedPartyKey) return;
+  lastCachedPartyKey = key;
+  const write = () => {
+    cachedPartyWriteTimer = null;
+    try {
+      // 只保留一個活動嘅完整快取，避免 localStorage 無限脹大。
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(PARTY_CACHE_PREFIX) && k !== PARTY_CACHE_PREFIX + party.id) {
+          localStorage.removeItem(k);
+        }
+      }
+      localStorage.setItem(PARTY_CACHE_PREFIX + party.id, JSON.stringify(party));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+  if (cachedPartyWriteTimer) clearTimeout(cachedPartyWriteTimer);
+  if (immediate) {
+    write();
+    return;
+  }
+  // 延遲寫入，避免 snapshot 連續更新時同步 stringify 阻塞畫面。
+  cachedPartyWriteTimer = setTimeout(write, 400);
+}
+
+function removeCachedParty(partyId: string): void {
+  if (cachedPartyWriteTimer) {
+    clearTimeout(cachedPartyWriteTimer);
+    cachedPartyWriteTimer = null;
+  }
+  try {
+    localStorage.removeItem(PARTY_CACHE_PREFIX + partyId);
+  } catch {
+    // ignore
+  }
+  if (lastCachedPartyKey.startsWith(`${partyId}:`)) lastCachedPartyKey = '';
+}
+
+/**
+ * 將摘要寫入雲端 `partySummaries/<id>`。Best-effort：
+ * 規則未部署或權限不足時靜默失敗，唔可以阻住派對本身嘅儲存；
+ * 首頁會用 fallback 補齊缺失摘要。
+ */
+async function writePartySummaryToCloud(party: Party): Promise<void> {
+  const summary = buildPartySummary(party);
+  upsertCachedSummary(summary);
+  try {
+    await set(ref(rtdb, `partySummaries/${summary.id}`), stripUndefined(summary));
+  } catch {
+    // 短暫網絡問題重試一次；仍失敗就靠首頁 fallback／backfill 補齊。
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    try {
+      await set(ref(rtdb, `partySummaries/${summary.id}`), stripUndefined(summary));
+    } catch {
+      // 摘要未寫入雲端時，首頁 fallback 會處理
+    }
+  }
 }
 
 export async function saveParty(party: Party): Promise<void> {
@@ -248,16 +354,21 @@ export async function saveParty(party: Party): Promise<void> {
   });
 
   await set(ref(rtdb, `parties/${updated.id}`), updated);
-
-  const map = readRecentMap();
-  map[updated.id] = updated;
-  writeRecentMap(map);
+  writeCachedParty(updated, true);
+  invalidateAllPartiesCache();
+  await writePartySummaryToCloud(updated);
 }
 
 /**
- * 已登入 Google 的訪客新增或更新自己的報名記錄（只寫入 rsvps[uid] 與 updatedAt）
+ * 已登入 Google 的訪客新增或更新自己的報名記錄（只寫入 rsvps[uid] 與 updatedAt）。
+ * summaryDelta 為今次報名對首頁計數嘅增減，以 increment 原子更新，
+ * best-effort，失敗唔影響報名本身。
  */
-export async function upsertSelfRsvp(partyId: string, guest: Guest): Promise<void> {
+export async function upsertSelfRsvp(
+  partyId: string,
+  guest: Guest,
+  summaryDelta?: { goingDelta: number; pendingDelta: number }
+): Promise<void> {
   if (!guest.uid) {
     throw new Error('缺少使用者 UID，無法更新報名狀態');
   }
@@ -275,17 +386,35 @@ export async function upsertSelfRsvp(partyId: string, guest: Guest): Promise<voi
     updatedAt,
   });
 
-  const map = readRecentMap();
-  if (map[partyId]) {
-    map[partyId] = {
-      ...map[partyId],
-      rsvps: {
-        ...(map[partyId].rsvps ?? {}),
-        [guest.uid]: entry,
-      },
+  const cached = readCachedParty(partyId);
+  if (cached) {
+    writeCachedParty({
+      ...cached,
+      rsvps: { ...(cached.rsvps ?? {}), [guest.uid]: entry },
       updatedAt,
-    };
-    writeRecentMap(map);
+    });
+  }
+  if (summaryDelta && (summaryDelta.goingDelta !== 0 || summaryDelta.pendingDelta !== 0)) {
+    const map = readSummaryMap();
+    if (map[partyId]) {
+      map[partyId] = {
+        ...map[partyId],
+        goingCount: Math.max(0, map[partyId].goingCount + summaryDelta.goingDelta),
+        pendingCount: Math.max(0, map[partyId].pendingCount + summaryDelta.pendingDelta),
+        updatedAt,
+      };
+      writeSummaryMap(map);
+    }
+    // 用 increment 原子調整計數，多人同時 RSVP 唔會互相覆蓋；唔等佢完成先回覆。
+    const patch: Record<string, unknown> = { updatedAt };
+    if (summaryDelta.goingDelta !== 0) patch.goingCount = increment(summaryDelta.goingDelta);
+    if (summaryDelta.pendingDelta !== 0) {
+      patch.pendingCount = increment(summaryDelta.pendingDelta);
+    }
+    void update(ref(rtdb, `partySummaries/${partyId}`), patch).catch(() => {
+      // 摘要未建立或規則未部署時跳過；管理員下次儲存／首頁 backfill 會補齊。
+      // 規則 validate 會阻止喺無摘要時建立只有計數嘅殘缺節點。
+    });
   }
 }
 
@@ -298,6 +427,7 @@ export async function adminUpdateGuestStatus(
   nextStatus: RsvpStatus
 ): Promise<Party> {
   const updatedAt = new Date().toISOString();
+  let nextParty: Party;
 
   if (party.rsvps && party.rsvps[guestId]) {
     const nextEntry: Guest = stripUndefined({
@@ -309,30 +439,25 @@ export async function adminUpdateGuestStatus(
       [`rsvps/${guestId}`]: nextEntry,
       updatedAt,
     });
-    const nextParty: Party = {
+    nextParty = {
       ...party,
       rsvps: { ...party.rsvps, [guestId]: nextEntry },
       updatedAt,
     };
-    const map = readRecentMap();
-    map[party.id] = nextParty;
-    writeRecentMap(map);
-    return nextParty;
+  } else {
+    const nextGuests = stripUndefined(
+      party.guests.map((g) =>
+        g.id === guestId ? { ...g, status: nextStatus, updatedAt } : g
+      )
+    );
+    await update(ref(rtdb, `parties/${party.id}`), {
+      guests: nextGuests,
+      updatedAt,
+    });
+    nextParty = { ...party, guests: nextGuests, updatedAt };
   }
-
-  const nextGuests = stripUndefined(
-    party.guests.map((g) =>
-      g.id === guestId ? { ...g, status: nextStatus, updatedAt } : g
-    )
-  );
-  await update(ref(rtdb, `parties/${party.id}`), {
-    guests: nextGuests,
-    updatedAt,
-  });
-  const nextParty: Party = { ...party, guests: nextGuests, updatedAt };
-  const map = readRecentMap();
-  map[party.id] = nextParty;
-  writeRecentMap(map);
+  writeCachedParty(nextParty);
+  await writePartySummaryToCloud(nextParty);
   return nextParty;
 }
 
@@ -363,9 +488,8 @@ export async function adminSetRsvpApproval(
     rsvps: { ...(party.rsvps ?? {}), [guestId]: nextEntry },
     updatedAt,
   };
-  const map = readRecentMap();
-  map[party.id] = nextParty;
-  writeRecentMap(map);
+  writeCachedParty(nextParty);
+  await writePartySummaryToCloud(nextParty);
   return nextParty;
 }
 
@@ -374,6 +498,7 @@ export async function adminSetRsvpApproval(
  */
 export async function adminRemoveGuest(party: Party, guestId: string): Promise<Party> {
   const updatedAt = new Date().toISOString();
+  let nextParty: Party;
 
   if (party.rsvps && party.rsvps[guestId]) {
     await update(ref(rtdb, `parties/${party.id}`), {
@@ -382,33 +507,30 @@ export async function adminRemoveGuest(party: Party, guestId: string): Promise<P
     });
     const nextRsvps = { ...party.rsvps };
     delete nextRsvps[guestId];
-    const nextParty: Party = { ...party, rsvps: nextRsvps, updatedAt };
-    const map = readRecentMap();
-    map[party.id] = nextParty;
-    writeRecentMap(map);
-    return nextParty;
+    nextParty = { ...party, rsvps: nextRsvps, updatedAt };
+  } else {
+    const nextGuests = stripUndefined(party.guests.filter((g) => g.id !== guestId));
+    await update(ref(rtdb, `parties/${party.id}`), {
+      guests: nextGuests,
+      updatedAt,
+    });
+    nextParty = { ...party, guests: nextGuests, updatedAt };
   }
-
-  const nextGuests = stripUndefined(party.guests.filter((g) => g.id !== guestId));
-  await update(ref(rtdb, `parties/${party.id}`), {
-    guests: nextGuests,
-    updatedAt,
-  });
-  const nextParty: Party = { ...party, guests: nextGuests, updatedAt };
-  const map = readRecentMap();
-  map[party.id] = nextParty;
-  writeRecentMap(map);
+  writeCachedParty(nextParty);
+  await writePartySummaryToCloud(nextParty);
   return nextParty;
 }
 
-export async function fetchPartyOnce(partyId: string): Promise<Party | null> {
+export async function fetchPartyOnce(
+  partyId: string,
+  options?: { cacheParty?: boolean }
+): Promise<Party | null> {
   const snap = await get(ref(rtdb, `parties/${partyId}`));
   if (!snap.exists()) return null;
 
   const data = normalizeParty(snap.val() as Partial<Party>, partyId);
-  const map = readRecentMap();
-  map[data.id] = data;
-  writeRecentMap(map);
+  if (options?.cacheParty !== false) writeCachedParty(data);
+  upsertCachedSummary(buildPartySummary(data));
   return data;
 }
 
@@ -426,11 +548,12 @@ export function subscribeParty(
     (snap) => {
       if (snap.exists()) {
         const data = normalizeParty(snap.val() as Partial<Party>, partyId);
-        const map = readRecentMap();
-        map[data.id] = data;
-        writeRecentMap(map);
+        writeCachedParty(data);
+        upsertCachedSummary(buildPartySummary(data));
         onData(data);
       } else {
+        removeCachedParty(partyId);
+        removeCachedSummary(partyId);
         onData(null);
       }
     },
@@ -443,8 +566,13 @@ export function subscribeParty(
 const ALL_PARTIES_CACHE_TTL_MS = 5 * 60 * 1000;
 let cachedAllParties: { data: Party[]; expiresAt: number } | null = null;
 
+function invalidateAllPartiesCache(): void {
+  cachedAllParties = null;
+}
+
 /**
- * 單次讀取所有派對並快取 5 分鐘（供單一活動頁彙整歷次參加者，避免長期全庫監聽）
+ * 單次讀取所有派對並快取 5 分鐘（只供歷次參加者彙整同摘要 backfill，
+ * 唔再用於首頁列表；呼叫方應延遲到 idle 先執行）。
  */
 export async function fetchAllPartiesOnce(forceRefresh = false): Promise<Party[]> {
   if (!forceRefresh && cachedAllParties && Date.now() < cachedAllParties.expiresAt) {
@@ -452,71 +580,217 @@ export async function fetchAllPartiesOnce(forceRefresh = false): Promise<Party[]
   }
   const snap = await get(ref(rtdb, 'parties'));
   if (!snap.exists()) {
-    writeRecentMap({});
+    writeSummaryMap({});
     cachedAllParties = { data: [], expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
     return [];
   }
   const rawMap = snap.val() as Record<string, Partial<Party>>;
-  const normalizedMap: Record<string, Party> = {};
+  const parties: Party[] = [];
   for (const [id, item] of Object.entries(rawMap)) {
-    if (item) normalizedMap[id] = normalizeParty(item, id);
+    if (!item) continue;
+    parties.push(normalizeParty(item, id));
   }
-  writeRecentMap(normalizedMap);
-  const sorted = Object.values(normalizedMap).sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt)
-  );
+  // 唔喺呢度覆寫摘要快取：呢個 fetch 可能係 idle 嘅歷次參加者彙整，
+  // 結果未必係最新列表狀態；摘要快取由首頁訂閱維護。
+  const sorted = parties.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   cachedAllParties = { data: sorted, expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
   return sorted;
 }
 
 /**
- * 主辦人首頁即時監聽雲端所有派對列表（跨裝置即時同步）
+ * 以 shallow REST 讀取所有派對 id（只回傳 key，唔下載內容），
+ * 用嚟偵測邊啲舊派對未有摘要。失敗時回傳 null。
  */
-export function subscribeAllParties(
-  onData: (parties: Party[]) => void,
-  onError?: (err: Error) => void
-): () => void {
-  const partiesRef = ref(rtdb, 'parties');
-  return onValue(
-    partiesRef,
-    (snap) => {
-      if (!snap.exists()) {
-        writeRecentMap({});
-        cachedAllParties = { data: [], expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
-        onData([]);
-        return;
-      }
-      const rawMap = snap.val() as Record<string, Partial<Party>>;
-      const normalizedMap: Record<string, Party> = {};
-      for (const [id, item] of Object.entries(rawMap)) {
-        if (item) normalizedMap[id] = normalizeParty(item, id);
-      }
-      writeRecentMap(normalizedMap);
-      const sorted = Object.values(normalizedMap).sort((a, b) =>
-        b.updatedAt.localeCompare(a.updatedAt)
-      );
-      cachedAllParties = { data: sorted, expiresAt: Date.now() + ALL_PARTIES_CACHE_TTL_MS };
-      onData(sorted);
-    },
-    (err) => {
-      onError?.(err);
-    }
-  );
+async function fetchPartyIdsShallow(): Promise<Set<string> | null> {
+  try {
+    const databaseURL = app.options.databaseURL;
+    if (!databaseURL) return null;
+    const res = await fetch(`${databaseURL.replace(/\/+$/, '')}/parties.json?shallow=true`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown> | null;
+    return new Set(data ? Object.keys(data) : []);
+  } catch {
+    return null;
+  }
 }
 
-export function removeRecentParty(partyId: string): void {
-  const map = readRecentMap();
-  delete map[partyId];
-  writeRecentMap(map);
+/**
+ * 首頁即時監聽輕量摘要列表（`partySummaries`），唔再下載所有派對完整資料。
+ *
+ * 舊派對未有摘要時嘅處理：
+ * - 用 shallow key 清單偵測缺失；有缺失先至單次讀取完整派對補齊列表顯示，
+ * - 管理員（canBackfill）會順手將缺失摘要寫返雲端，之後所有人入首頁都只讀摘要；
+ * - 規則未部署時寫入會靜默失敗，列表仍以 fallback 顯示正確，唔會漏活動。
+ */
+export function subscribePartySummaries(
+  onData: (summaries: PartySummary[]) => void,
+  onError?: (err: Error) => void,
+  options?: { canBackfill?: boolean }
+): () => void {
+  let cancelled = false;
+  let cloudSummaries: Record<string, PartySummary> = {};
+  // 先以本機快取墊底，雲端摘要未齊時列表唔會閃爍或變空。
+  let fallbackSummaries: Record<string, PartySummary> = { ...readSummaryMap() };
+  let staleIds = new Set<string>();
+  let checkedOnce = false;
+  let checking = false;
+
+  const emit = (force = false) => {
+    if (cancelled) return;
+    const merged: Record<string, PartySummary> = { ...fallbackSummaries };
+    for (const [id, summary] of Object.entries(cloudSummaries)) {
+      if (!staleIds.has(id)) merged[id] = summary;
+    }
+    // 完整性未確認前唔好用空列表覆蓋快取顯示（舊派對可能未有摘要）。
+    if (!force && !checkedOnce && Object.keys(merged).length === 0) return;
+    const sorted = Object.values(merged).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    writeSummaryMap(merged);
+    onData(sorted);
+  };
+
+  const checkCompleteness = async () => {
+    if (checking || cancelled) return;
+    checking = true;
+    try {
+      const partyIds = await fetchPartyIdsShallow();
+      if (cancelled) return;
+      if (!partyIds) {
+        // 偵測唔到（離線／暫時失敗）：保留快取 fallback，唔好令無摘要嘅派對消失；
+        // 連一個摘要都無先至 fallback 讀完整列表，避免首頁空白。之後 focus／定時會再檢。
+        if (Object.keys(cloudSummaries).length === 0) {
+          try {
+            const parties = await fetchAllPartiesOnce();
+            if (cancelled) return;
+            fallbackSummaries = Object.fromEntries(
+              parties.map((party) => [party.id, buildPartySummary(party)])
+            );
+            checkedOnce = true;
+            emit(true);
+          } catch (err) {
+            if (!cancelled && Object.keys(fallbackSummaries).length === 0) {
+              onError?.(err instanceof Error ? err : new Error('無法讀取雲端派對列表'));
+            }
+          }
+        } else {
+          emit();
+        }
+        return;
+      }
+      checkedOnce = true;
+      staleIds = new Set(
+        Object.keys(cloudSummaries).filter((id) => !partyIds.has(id))
+      );
+      // fallback 入面已不存在嘅派對（例如舊版 client 刪除）一併清走。
+      for (const id of Object.keys(fallbackSummaries)) {
+        if (!partyIds.has(id)) delete fallbackSummaries[id];
+      }
+      const missingIds = [...partyIds].filter((id) => !(id in cloudSummaries));
+      if (missingIds.length === 0) {
+        fallbackSummaries = {};
+        emit(true);
+        return;
+      }
+      try {
+        let parties = await fetchAllPartiesOnce();
+        if (cancelled) return;
+        let missing = parties.filter((party) => missingIds.includes(party.id));
+        if (missing.length < missingIds.length) {
+          // 5 分鐘記憶體快取可能未包含新派對，強制刷新一次。
+          parties = await fetchAllPartiesOnce(true);
+          if (cancelled) return;
+          missing = parties.filter((party) => missingIds.includes(party.id));
+        }
+        fallbackSummaries = Object.fromEntries(
+          missing.map((party) => [party.id, buildPartySummary(party)])
+        );
+        emit(true);
+        if (options?.canBackfill) {
+          // 逐個 best-effort 寫入；規則未部署時失敗亦唔影響顯示。
+          await Promise.all(missing.map((party) => writePartySummaryToCloud(party)));
+        }
+      } catch (err) {
+        if (!cancelled && Object.keys(cloudSummaries).length === 0 && Object.keys(fallbackSummaries).length === 0) {
+          onError?.(err instanceof Error ? err : new Error('無法讀取雲端派對列表'));
+        }
+      }
+    } finally {
+      checking = false;
+    }
+  };
+
+  const unsub = onValue(
+    ref(rtdb, 'partySummaries'),
+    (snap) => {
+      const rawMap = snap.exists()
+        ? (snap.val() as Record<string, Partial<PartySummary>>)
+        : {};
+      const previousIds = Object.keys(cloudSummaries);
+      cloudSummaries = {};
+      for (const [id, item] of Object.entries(rawMap)) {
+        const summary = normalizePartySummary(item, id);
+        if (summary) {
+          cloudSummaries[id] = summary;
+          staleIds.delete(id); // 摘要重新出現就唔再當 stale
+        }
+      }
+      // 其他裝置刪除活動時摘要會消失，唔好俾 fallback 快取令佢繼續顯示。
+      for (const id of previousIds) {
+        if (!(id in cloudSummaries)) {
+          staleIds.add(id);
+          delete fallbackSummaries[id];
+        }
+      }
+      emit();
+      void checkCompleteness();
+    },
+    (err) => {
+      // 摘要節點讀唔到（例如規則未部署）：fallback 讀完整列表一次，保證列表正確。
+      void (async () => {
+        try {
+          const parties = await fetchAllPartiesOnce();
+          if (cancelled) return;
+          fallbackSummaries = Object.fromEntries(
+            parties.map((party) => [party.id, buildPartySummary(party)])
+          );
+          checkedOnce = true;
+          emit(true);
+          if (options?.canBackfill) {
+            await Promise.all(parties.map((party) => writePartySummaryToCloud(party)));
+          }
+        } catch {
+          if (!cancelled) onError?.(err);
+        }
+      })();
+    }
+  );
+
+  // 舊版 client 新增／刪除派對唔會寫摘要：返到前景或每 5 分鐘用 shallow key 清單再檢一次（只讀 key，好輕）。
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') void checkCompleteness();
+  };
+  document.addEventListener('visibilitychange', onVisible);
+  const recheckTimer = setInterval(() => void checkCompleteness(), 5 * 60 * 1000);
+
+  return () => {
+    cancelled = true;
+    document.removeEventListener('visibilitychange', onVisible);
+    clearInterval(recheckTimer);
+    unsub();
+  };
 }
 
 export async function deleteParty(partyId: string): Promise<void> {
+  await remove(ref(rtdb, `parties/${partyId}`));
   await Promise.all([
-    remove(ref(rtdb, `parties/${partyId}`)),
+    remove(ref(rtdb, `partySummaries/${partyId}`)).catch(() => {}),
     remove(ref(rtdb, `partyPushTokens/${partyId}`)).catch(() => {}),
     remove(ref(rtdb, `partyRemindersSent/${partyId}`)).catch(() => {}),
   ]);
-  removeRecentParty(partyId);
+  removeCachedSummary(partyId);
+  removeCachedParty(partyId);
+  invalidateAllPartiesCache();
 }
 
 export function readCachedHostPaymentProfile(): HostPaymentProfile | null {

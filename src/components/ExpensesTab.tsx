@@ -163,6 +163,14 @@ export function ExpensesTab({
   const [saveAsCloudDefault, setSaveAsCloudDefault] = useState(true);
   const [qrUploadError, setQrUploadError] = useState('');
   const [savedPayInfo, setSavedPayInfo] = useState(false);
+
+  useEffect(() => {
+    if (editingPayInfo) return;
+    setPaymeLink(party.paymeLink ?? '');
+    setPaymeQrImage(party.paymeQrImage ?? '');
+    setFpsInfo(party.fpsInfo ?? '');
+    setFpsQrImage(party.fpsQrImage ?? '');
+  }, [party, editingPayInfo]);
   const [copiedFps, setCopiedFps] = useState(false);
   const [activeQrModal, setActiveQrModal] = useState<ActiveQrModal>(null);
   const [personalSettleStep, setPersonalSettleStep] = useState<PersonalSettleStep>('idle');

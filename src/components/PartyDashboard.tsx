@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import { toast } from 'sonner';
 import {
@@ -40,21 +40,46 @@ import {
 import { deleteParty, getPendingRsvps } from '../lib/partyStore';
 import { THEME_LIST } from '../lib/themes';
 import { RsvpTab } from './RsvpTab';
-import { CalendarTab } from './CalendarTab';
-import { ExpensesTab } from './ExpensesTab';
-import { AlbumTab } from './AlbumTab';
-import { PlaylistTab } from './PlaylistTab';
-import { PartyThemeMusicPlayer } from './PartyThemeMusicPlayer';
+import { LazyErrorBoundary } from './LazyErrorBoundary';
 import { ThemeSwitcher } from './ThemeSwitcher';
-import { PushReminderBar } from './PushReminderBar';
-import { WeatherBanner } from './WeatherBanner';
 import { shareTextOrUrl } from '../lib/webShare';
-import { readCachedMediaApiBase, subscribeMediaApiBase } from '../lib/mediaApi';
+import { readCachedMediaApiBase, subscribeMediaApiBase } from '../lib/mediaApiBase';
+
+// 非預設分頁同輔助功能用時先載入，入活動頁唔使一次過下載晒。
+const CalendarTab = lazy(() =>
+  import('./CalendarTab').then((m) => ({ default: m.CalendarTab }))
+);
+const ExpensesTab = lazy(() =>
+  import('./ExpensesTab').then((m) => ({ default: m.ExpensesTab }))
+);
+const AlbumTab = lazy(() => import('./AlbumTab').then((m) => ({ default: m.AlbumTab })));
+const PlaylistTab = lazy(() =>
+  import('./PlaylistTab').then((m) => ({ default: m.PlaylistTab }))
+);
+const PartyThemeMusicPlayer = lazy(() =>
+  import('./PartyThemeMusicPlayer').then((m) => ({ default: m.PartyThemeMusicPlayer }))
+);
+const PushReminderBar = lazy(() =>
+  import('./PushReminderBar').then((m) => ({ default: m.PushReminderBar }))
+);
+const WeatherBanner = lazy(() =>
+  import('./WeatherBanner').then((m) => ({ default: m.WeatherBanner }))
+);
+
+function TabLoading() {
+  return (
+    <div className="rounded-3xl bg-white p-6 text-center text-sm text-slate-500 shadow-sm ring-1 ring-slate-200/80">
+      載入中...
+    </div>
+  );
+}
 
 type TabKey = 'rsvp' | 'calendar' | 'expenses' | 'album' | 'playlist';
 
 interface PartyDashboardProps {
   party: Party;
+  /** 顯示緊本機快取、等緊雲端最新資料（期間唔俾修改） */
+  syncing?: boolean;
   pastGuests?: PastGuestRecord[];
   isAdmin: boolean;
   currentUser: User | null;
@@ -89,6 +114,7 @@ function formatAnnouncementTime(iso?: string): string {
 
 export function PartyDashboard({
   party,
+  syncing = false,
   pastGuests = [],
   isAdmin,
   currentUser,
@@ -118,10 +144,30 @@ export function PartyDashboard({
   const [themePauseSignal, setThemePauseSignal] = useState(0);
   const [announcementDraft, setAnnouncementDraft] = useState(party.announcement ?? '');
   const [mediaApiBase, setMediaApiBase] = useState(() => readCachedMediaApiBase());
+  // 推送／天氣／主題音樂等輔助 chunk 等 idle 先載，唔同主要內容爭頻寬。
+  const [showAuxiliary, setShowAuxiliary] = useState(false);
+  useEffect(() => {
+    let idleId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const show = () => setShowAuxiliary(true);
+    if (typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(show, { timeout: 2500 });
+    } else {
+      timerId = setTimeout(show, 1200);
+    }
+    return () => {
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeMediaApiBase(setMediaApiBase);
   }, []);
+
+  useEffect(() => {
+    if (!editingAnnouncement) setAnnouncementDraft(party.announcement ?? '');
+  }, [party.announcement, editingAnnouncement]);
 
   const pendingCount = getPendingRsvps(party).length;
   const ended = isPartyEnded(party);
@@ -381,6 +427,11 @@ export function PartyDashboard({
       </header>
 
       <main className="mx-auto max-w-2xl px-4 pt-4">
+        {syncing ? (
+          <p className="mb-4 rounded-2xl bg-amber-50 px-4 py-2 text-center text-xs font-medium text-amber-800 ring-1 ring-amber-200">
+            同步最新資料中，暫時唔可以修改...
+          </p>
+        ) : null}
         {isAdmin ? (
           <div className="mb-4">
             <ThemeSwitcher
@@ -391,7 +442,9 @@ export function PartyDashboard({
           </div>
         ) : null}
 
-        {!ended && activeTab === 'rsvp' ? (
+        {showAuxiliary && !ended && activeTab === 'rsvp' ? (
+          <LazyErrorBoundary>
+          <Suspense fallback={null}>
           <PushReminderBar
             partyId={party.id}
             partyTitle={party.title}
@@ -400,10 +453,16 @@ export function PartyDashboard({
             authBusy={authBusy}
             onSignIn={onSignIn}
           />
+          </Suspense>
+          </LazyErrorBoundary>
         ) : null}
 
-        {activeTab === 'rsvp' ? (
-          <WeatherBanner startTime={party.startTime} ended={ended} />
+        {showAuxiliary && activeTab === 'rsvp' ? (
+          <LazyErrorBoundary>
+          <Suspense fallback={null}>
+            <WeatherBanner startTime={party.startTime} ended={ended} />
+          </Suspense>
+          </LazyErrorBoundary>
         ) : null}
 
         {/* 置頂即時公告（跨所有分頁顯示） */}
@@ -529,9 +588,15 @@ export function PartyDashboard({
           />
         )}
         {activeTab === 'calendar' && (
+          <LazyErrorBoundary fallback={<TabLoading />}>
+          <Suspense fallback={<TabLoading />}>
           <CalendarTab party={party} shareUrl={shareUrl} appTheme={appTheme} />
+          </Suspense>
+          </LazyErrorBoundary>
         )}
         {activeTab === 'expenses' && (
+          <LazyErrorBoundary fallback={<TabLoading />}>
+          <Suspense fallback={<TabLoading />}>
           <ExpensesTab
             party={party}
             isAdmin={isAdmin}
@@ -543,8 +608,12 @@ export function PartyDashboard({
             onUpdateParty={onUpdateParty}
             onSaveHostPaymentProfile={onSaveHostPaymentProfile}
           />
+          </Suspense>
+          </LazyErrorBoundary>
         )}
         {activeTab === 'album' && (
+          <LazyErrorBoundary fallback={<TabLoading />}>
+          <Suspense fallback={<TabLoading />}>
           <AlbumTab
             party={party}
             isAdmin={isAdmin}
@@ -553,8 +622,12 @@ export function PartyDashboard({
             mediaApiBase={mediaApiBase}
             onSignIn={onSignIn}
           />
+          </Suspense>
+          </LazyErrorBoundary>
         )}
         {activeTab === 'playlist' && (
+          <LazyErrorBoundary fallback={<TabLoading />}>
+          <Suspense fallback={<TabLoading />}>
           <PlaylistTab
             party={party}
             isAdmin={isAdmin}
@@ -565,6 +638,8 @@ export function PartyDashboard({
             onUpdateParty={onUpdateParty}
             onStartPlayingTrack={() => setThemePauseSignal((n) => n + 1)}
           />
+          </Suspense>
+          </LazyErrorBoundary>
         )}
 
         <footer className="mt-4 flex justify-center">
@@ -593,6 +668,9 @@ export function PartyDashboard({
         </footer>
       </main>
 
+      {showAuxiliary ? (
+      <LazyErrorBoundary>
+      <Suspense fallback={null}>
       <PartyThemeMusicPlayer
         party={party}
         isAdmin={isAdmin}
@@ -600,6 +678,9 @@ export function PartyDashboard({
         pauseSignal={themePauseSignal}
         onUpdateParty={onUpdateParty}
       />
+      </Suspense>
+      </LazyErrorBoundary>
+      ) : null}
     </div>
   );
 }

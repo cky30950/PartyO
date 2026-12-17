@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
-import { normalizeApiBase, saveMediaApiBase } from '../lib/mediaApi';
+import { normalizeApiBase, saveMediaApiBase } from '../lib/mediaApiBase';
 
 interface MediaApiConfigFormProps {
   mediaApiBase: string;

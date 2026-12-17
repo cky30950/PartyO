@@ -8,14 +8,37 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="PartyO" />
     <meta name="description" content="PartyO — 一條龍處理派對活動建立、日曆邀請及費用分攤結算" />
+    <!-- 提早連接 Firebase Realtime Database 同 Google Auth，縮短首次讀取等待 -->
+    <link rel="preconnect" href="https://cheungec-ea477-default-rtdb.firebaseio.com" crossorigin />
+    <link rel="preconnect" href="https://www.googleapis.com" crossorigin />
+    <link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin />
+    <link rel="dns-prefetch" href="https://identitytoolkit.googleapis.com" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <title>PartyO · 派對一條龍助手</title>
+    <style>
+      body { margin: 0; background: #f3e7cc; }
+      .partyo-shell {
+        min-height: 100dvh; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 12px;
+        font-family: system-ui, -apple-system, "PingFang HK", "Microsoft JhengHei", sans-serif;
+        color: #5c3822;
+      }
+      .partyo-shell img { width: 56px; height: 56px; }
+      .partyo-shell p { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .04em; }
+      .partyo-shell span { font-size: 12px; color: #8a6a4a; }
+    </style>
   </head>
   <body class="rpg-tavern-bg text-[#2F1B0E] antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <div class="partyo-shell" role="status" aria-label="載入中">
+        <img src="./icon.svg" alt="" />
+        <p>PartyO</p>
+        <span>載入中...</span>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

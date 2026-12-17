@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { toast } from 'sonner';
 import type {
@@ -7,6 +7,8 @@ import type {
   Guest,
   HostPaymentProfile,
   Party,
+  PartySummary,
+  PastGuestRecord,
   RsvpStatus,
 } from './types/party';
 import {
@@ -22,18 +24,19 @@ import {
   adminUpdateGuestStatus,
   collectPastGuestsWithEmail,
   fetchAllPartiesOnce,
-  listRecentParties,
+  listCachedPartySummaries,
   readCachedAppTheme,
+  readCachedParty,
   readCachedHostPaymentProfile,
   removeAdminEmail,
   saveAppTheme,
   saveHostPaymentProfile,
   saveParty,
   subscribeAdminEmails,
-  subscribeAllParties,
   subscribeAppTheme,
   subscribeHostPaymentProfile,
   subscribeParty,
+  subscribePartySummaries,
   subscribeSelfAdminStatus,
   upsertSelfRsvp,
 } from './lib/partyStore';
@@ -43,11 +46,24 @@ import {
   buildShortPartyUrl,
 } from './lib/calendar';
 import { fireConfetti } from './lib/celebrate';
-import { readCachedMediaApiBase } from './lib/mediaApi';
-import { notifyAdminsOnRsvp } from './lib/pushNotifications';
+import { buildPartySummary } from './lib/partySummary';
 import { applyThemeToDocument, getThemeTokens } from './lib/themes';
-import { HomeView } from './components/HomeView';
-import { PartyDashboard } from './components/PartyDashboard';
+
+// 首頁同活動頁分開載入：入邊個先下載邊個，唔使一次過載晒所有分頁同功能。
+const HomeView = lazy(() =>
+  import('./components/HomeView').then((m) => ({ default: m.HomeView }))
+);
+const PartyDashboard = lazy(() =>
+  import('./components/PartyDashboard').then((m) => ({ default: m.PartyDashboard }))
+);
+
+function PageLoading({ text = '載入中...' }: { text?: string }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+      {text}
+    </div>
+  );
+}
 
 type RedirectTarget = 'cal' | 'map' | null;
 
@@ -73,11 +89,20 @@ export function App() {
   const [redirectTarget, setRedirectTarget] = useState<RedirectTarget>(() =>
     readRedirectTargetFromUrl()
   );
-  const [party, setParty] = useState<Party | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(partyId));
+  // 有快取時即時顯示活動（跳轉連結除外，確保跳去最新地點／日曆資料）
+  const [initialCachedParty] = useState<Party | null>(() =>
+    partyId && !redirectTarget ? readCachedParty(partyId) : null
+  );
+  const [party, setParty] = useState<Party | null>(initialCachedParty);
+  const [loading, setLoading] = useState<boolean>(Boolean(partyId) && !initialCachedParty);
+  // 快取顯示期間唔俾修改，避免用舊資料成個 node 覆蓋雲端最新 RSVP／開支。
+  const [partyFresh, setPartyFresh] = useState(false);
   const [syncError, setSyncError] = useState<string>('');
   const [listSyncError, setListSyncError] = useState<string>('');
-  const [recentParties, setRecentParties] = useState<Party[]>(() => listRecentParties());
+  const [partySummaries, setPartySummaries] = useState<PartySummary[]>(() =>
+    listCachedPartySummaries()
+  );
+  const [pastGuests, setPastGuests] = useState<PastGuestRecord[]>([]);
   const [hostPaymentProfile, setHostPaymentProfile] = useState<HostPaymentProfile | null>(() =>
     readCachedHostPaymentProfile()
   );
@@ -129,7 +154,7 @@ export function App() {
   }, [isOwner]);
 
   const refreshList = useCallback(() => {
-    setRecentParties(listRecentParties());
+    setPartySummaries(listCachedPartySummaries());
   }, []);
 
   const navigateToParty = useCallback((id: string | null) => {
@@ -167,39 +192,51 @@ export function App() {
     return () => unsub();
   }, [isAdmin]);
 
+  // 首頁只訂閱輕量摘要，唔再下載所有派對完整資料（連 QR 圖同開支）。
   useEffect(() => {
-    if (!partyId) {
-      setListSyncError('');
-      const unsub = subscribeAllParties(
-        (list) => {
-          setListSyncError('');
-          setRecentParties(list);
-        },
-        (err) => {
-          setListSyncError(err.message || '無法讀取雲端派對列表');
-          refreshList();
-        }
-      );
-      return () => unsub();
-    }
-    if (!isAdmin) return;
-    let cancelled = false;
-    fetchAllPartiesOnce()
-      .then((list) => {
-        if (!cancelled) setRecentParties(list);
-      })
-      .catch(() => {
-        if (!cancelled) refreshList();
-      });
-    return () => {
-      cancelled = true;
-    };
+    if (partyId) return;
+    setListSyncError('');
+    const unsub = subscribePartySummaries(
+      (list) => {
+        setListSyncError('');
+        setPartySummaries(list);
+      },
+      (err) => {
+        setListSyncError(err.message || '無法讀取雲端派對列表');
+        refreshList();
+      },
+      { canBackfill: isAdmin }
+    );
+    return () => unsub();
   }, [partyId, isAdmin, refreshList]);
 
-  const pastGuests = useMemo(
-    () => (isAdmin ? collectPastGuestsWithEmail(recentParties) : []),
-    [isAdmin, recentParties]
-  );
+  // 歷次參加者需要完整派對資料，延遲到 idle 先載入，唔同活動本身爭頻寬。
+  useEffect(() => {
+    if (!partyId || !isAdmin) {
+      if (!isAdmin) setPastGuests([]);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      fetchAllPartiesOnce()
+        .then((list) => {
+          if (!cancelled) setPastGuests(collectPastGuestsWithEmail(list));
+        })
+        .catch(() => {});
+    };
+    let idleId: number | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    if (typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(load, { timeout: 3000 });
+    } else {
+      timerId = setTimeout(load, 2500);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId !== undefined) window.cancelIdleCallback?.(idleId);
+      if (timerId !== undefined) clearTimeout(timerId);
+    };
+  }, [partyId, isAdmin]);
 
   useEffect(() => {
     if (!partyId) {
@@ -210,12 +247,16 @@ export function App() {
       return;
     }
 
-    setLoading(true);
+    const cached = redirectTarget ? null : readCachedParty(partyId);
+    setParty(cached);
+    setLoading(!cached);
+    setPartyFresh(false);
     setSyncError('');
     const unsub = subscribeParty(
       partyId,
       (data) => {
         setParty(data);
+        setPartyFresh(true);
         setLoading(false);
         refreshList();
       },
@@ -226,7 +267,7 @@ export function App() {
     );
 
     return () => unsub();
-  }, [partyId, refreshList]);
+  }, [partyId, redirectTarget, refreshList]);
 
   // 處理站內短跳轉：?p=<id>&go=cal（Google 日曆）或 ?p=<id>&go=map（Google 地圖）
   useEffect(() => {
@@ -267,6 +308,10 @@ export function App() {
 
   async function handleUpdateParty(updated: Party) {
     if (!isAdmin) return;
+    if (!partyFresh) {
+      toast.error('同步最新資料中，請稍候再試');
+      throw new Error('同步最新資料中，請稍候再試');
+    }
     const prev = party;
     setParty(updated);
     try {
@@ -280,6 +325,9 @@ export function App() {
 
   async function handleSaveSelfRsvp(guest: Guest) {
     if (!party || !user) return;
+    if (!partyFresh) {
+      throw new Error('同步最新資料中，請稍候再試');
+    }
     const existing = party.rsvps?.[user.uid];
     const nextApproval: ApprovalStatus =
       existing?.approvalStatus === 'approved'
@@ -304,11 +352,19 @@ export function App() {
       updatedAt: entry.updatedAt,
     };
     setParty(optimistic);
-    await upsertSelfRsvp(party.id, entry);
+    const before = buildPartySummary(party);
+    const after = buildPartySummary(optimistic);
+    await upsertSelfRsvp(party.id, entry, {
+      goingDelta: after.goingCount - before.goingCount,
+      pendingDelta: after.pendingCount - before.pendingCount,
+    });
     refreshList();
-    void user
-      .getIdToken()
-      .then((idToken) =>
+    void Promise.all([
+      user.getIdToken(),
+      import('./lib/notifyAdmins'),
+      import('./lib/mediaApiBase'),
+    ])
+      .then(([idToken, { notifyAdminsOnRsvp }, { readCachedMediaApiBase }]) =>
         notifyAdminsOnRsvp({
           apiBase: readCachedMediaApiBase(),
           idToken,
@@ -327,6 +383,10 @@ export function App() {
 
   async function handleAdminChangeGuestStatus(guestId: string, nextStatus: RsvpStatus) {
     if (!party || !isAdmin) return;
+    if (!partyFresh) {
+      toast.error('同步最新資料中，請稍候再試');
+      return;
+    }
     try {
       const updated = await adminUpdateGuestStatus(party, guestId, nextStatus);
       setParty(updated);
@@ -339,6 +399,10 @@ export function App() {
 
   async function handleAdminSetRsvpApproval(guestId: string, approvalStatus: ApprovalStatus) {
     if (!party || !isAdmin) return;
+    if (!partyFresh) {
+      toast.error('同步最新資料中，請稍候再試');
+      return;
+    }
     try {
       const updated = await adminSetRsvpApproval(party, guestId, approvalStatus);
       setParty(updated);
@@ -361,6 +425,10 @@ export function App() {
 
   async function handleAdminRemoveGuest(guestId: string) {
     if (!party || !isAdmin) return;
+    if (!partyFresh) {
+      toast.error('同步最新資料中，請稍候再試');
+      return;
+    }
     try {
       const updated = await adminRemoveGuest(party, guestId);
       setParty(updated);
@@ -415,17 +483,12 @@ export function App() {
   }
 
   if (!partyId) {
-    if (!authReady) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
-          載入中...
-        </div>
-      );
-    }
-
+    // 唔等 auth 先出首頁：先顯示快取／摘要列表，登入狀態之後先補上。
     return (
+      <Suspense fallback={<PageLoading />}>
       <HomeView
-        recentParties={recentParties}
+        recentParties={partySummaries}
+        authReady={authReady}
         isAdmin={isAdmin}
         isOwner={isOwner}
         adminEmails={adminEmails}
@@ -443,6 +506,7 @@ export function App() {
         onOpenParty={(id) => navigateToParty(id)}
         onRefreshList={refreshList}
       />
+      </Suspense>
     );
   }
 
@@ -508,8 +572,10 @@ export function App() {
   }
 
   return (
+    <Suspense fallback={<PageLoading text="載入派對資料中..." />}>
     <PartyDashboard
       party={party}
+      syncing={!partyFresh}
       pastGuests={pastGuests}
       isAdmin={isAdmin}
       currentUser={user}
@@ -528,6 +594,7 @@ export function App() {
       onAdminSetRsvpApproval={handleAdminSetRsvpApproval}
       onAdminRemoveGuest={handleAdminRemoveGuest}
     />
+    </Suspense>
   );
 }
 

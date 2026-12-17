@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { toast } from 'sonner';
 import { Calendar, Download, ExternalLink, Copy, Check, MapPin, Image as ImageIcon, Share2 } from 'lucide-react';
 import type { AppTheme, Party } from '../types/party';
@@ -11,7 +11,11 @@ import {
   hasEndTime,
 } from '../lib/calendar';
 import { shareTextOrUrl } from '../lib/webShare';
-import { ShareCardModal } from './ShareCardModal';
+import { LazyErrorBoundary } from './LazyErrorBoundary';
+// 分享卡連 html-to-image / qrcode，開嗰陣先載入。
+const ShareCardModal = lazy(() =>
+  import('./ShareCardModal').then((m) => ({ default: m.ShareCardModal }))
+);
 
 interface CalendarTabProps {
   party: Party;
@@ -180,6 +184,8 @@ export function CalendarTab({ party, shareUrl, appTheme }: CalendarTabProps) {
       </section>
 
       {showInviteCard ? (
+        <LazyErrorBoundary>
+        <Suspense fallback={null}>
         <ShareCardModal
           mode="invite"
           party={party}
@@ -187,6 +193,8 @@ export function CalendarTab({ party, shareUrl, appTheme }: CalendarTabProps) {
           appTheme={appTheme}
           onClose={() => setShowInviteCard(false)}
         />
+        </Suspense>
+        </LazyErrorBoundary>
       ) : null}
     </div>
   );

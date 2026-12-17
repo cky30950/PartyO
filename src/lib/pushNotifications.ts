@@ -285,42 +285,7 @@ export async function enablePartyPushNotification(params: {
   return token;
 }
 
-export async function notifyAdminsOnRsvp(params: {
-  apiBase: string;
-  idToken: string;
-  partyId: string;
-  partyTitle: string;
-  guestName: string;
-  status: string;
-  identityOrIg?: string;
-  note?: string;
-  updatedAt: string;
-  isUpdate: boolean;
-}): Promise<void> {
-  const base = params.apiBase.trim().replace(/\/+$/, '');
-  if (!base || !params.idToken) return;
-  try {
-    await fetch(`${base}/api/push/notify-rsvp`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        partyId: params.partyId,
-        partyTitle: params.partyTitle,
-        guestName: params.guestName,
-        status: params.status,
-        identityOrIg: params.identityOrIg || '',
-        note: params.note || '',
-        updatedAt: params.updatedAt,
-        isUpdate: params.isUpdate,
-      }),
-    });
-  } catch {
-    // ignore push notification error
-  }
-}
+export { notifyAdminsOnRsvp } from './notifyAdmins';
 
 export async function disablePartyPushNotification(partyId: string, uid: string): Promise<void> {
   await remove(ref(rtdb, `partyPushTokens/${partyId}/${uid}`));

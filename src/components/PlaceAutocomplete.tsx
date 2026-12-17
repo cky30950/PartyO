@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Loader2, MapPin, Search, X } from 'lucide-react';
 import { buildGoogleMapsUrl } from '../lib/calendar';
-import { MapPickerModal } from './MapPickerModal';
+import { LazyErrorBoundary } from './LazyErrorBoundary';
+const MapPickerModal = lazy(() =>
+  import('./MapPickerModal').then((m) => ({ default: m.MapPickerModal }))
+);
 
 const GOOGLE_PLACES_API_KEY =
   import.meta.env.VITE_GOOGLE_PLACES_API_KEY || 'AIzaSyDPIU1taJQKl2RIui9kT961AneTCvX0Hts';
@@ -361,6 +364,8 @@ export function PlaceAutocomplete({
       </div>
 
       {showMapPicker && (
+        <LazyErrorBoundary>
+        <Suspense fallback={null}>
         <MapPickerModal
           initialQuery={location || address}
           onSelect={(picked) => {
@@ -372,6 +377,8 @@ export function PlaceAutocomplete({
           }}
           onClose={() => setShowMapPicker(false)}
         />
+        </Suspense>
+        </LazyErrorBoundary>
       )}
     </div>
   );

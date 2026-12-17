@@ -17,22 +17,18 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import type { AppTheme, HostPaymentProfile, Party } from '../types/party';
+import type { AppTheme, HostPaymentProfile, Party, PartySummary } from '../types/party';
 import { OWNER_EMAIL } from '../lib/firebase';
-import {
-  deleteParty,
-  generateId,
-  getAllGuests,
-  getPendingRsvps,
-  saveParty,
-} from '../lib/partyStore';
+import { deleteParty, fetchPartyOnce, generateId, saveParty } from '../lib/partyStore';
 import { formatPartyDateTime, isPartyEnded } from '../lib/calendar';
 import { THEME_LIST } from '../lib/themes';
 import { PlaceAutocomplete } from './PlaceAutocomplete';
 import { ThemeSwitcher } from './ThemeSwitcher';
 
 interface HomeViewProps {
-  recentParties: Party[];
+  recentParties: PartySummary[];
+  /** auth 仲未確定時登入掣顯示中性狀態，避免管理員閃一下「未登入」 */
+  authReady?: boolean;
   isAdmin: boolean;
   isOwner?: boolean;
   adminEmails?: string[];
@@ -71,6 +67,7 @@ function getDefaultStartTime(): string {
 
 export function HomeView({
   recentParties,
+  authReady = true,
   isAdmin,
   isOwner = false,
   adminEmails = [],
@@ -117,8 +114,8 @@ export function HomeView({
 
   const { activeParties, endedParties } = useMemo(() => {
     const now = new Date();
-    const active: Party[] = [];
-    const ended: Party[] = [];
+    const active: PartySummary[] = [];
+    const ended: PartySummary[] = [];
     for (const p of recentParties) {
       if (isPartyEnded(p, now)) {
         ended.push(p);
@@ -131,7 +128,9 @@ export function HomeView({
     return { activeParties: active, endedParties: ended };
   }, [recentParties]);
 
-  function handleCloneParty(source: Party) {
+  const [cloningId, setCloningId] = useState<string | null>(null);
+
+  async function handleCloneParty(source: PartySummary) {
     setTitle(`${source.title}（新局）`);
     setHostName(source.hostName);
     setLocation(source.location);
@@ -140,16 +139,34 @@ export function HomeView({
     setMaxGuests(source.maxGuests ? String(source.maxGuests) : '');
     setStartTime(getDefaultStartTime());
     setEndTime('');
-    setClonedPayInfo({
-      sourceTitle: source.title,
-      theme: source.theme,
-      paymeLink: source.paymeLink,
-      paymeQrImage: source.paymeQrImage,
-      fpsInfo: source.fpsInfo,
-      fpsQrImage: source.fpsQrImage,
-    });
     setErrorMsg('');
     formSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // 收款資料（連 QR 圖）唔再隨列表下載，複製嗰陣先單獨讀嗰一個活動。
+    setCloningId(source.id);
+    try {
+      const full = await Promise.race([
+        fetchPartyOnce(source.id, { cacheParty: false }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+      ]);
+      if (!full) {
+        setClonedPayInfo({ sourceTitle: source.title, theme: source.theme });
+        setErrorMsg('未能讀取原活動的收款資料（可能已刪除或網絡太慢），請手動填寫或稍後再試。');
+        return;
+      }
+      setClonedPayInfo({
+        sourceTitle: source.title,
+        theme: full?.theme ?? source.theme,
+        paymeLink: full?.paymeLink,
+        paymeQrImage: full?.paymeQrImage,
+        fpsInfo: full?.fpsInfo,
+        fpsQrImage: full?.fpsQrImage,
+      });
+    } catch {
+      setClonedPayInfo({ sourceTitle: source.title, theme: source.theme });
+      setErrorMsg('未能讀取原活動的收款資料，請手動填寫或稍後再試。');
+    } finally {
+      setCloningId(null);
+    }
   }
 
   async function handleCreate(e: FormEvent) {
@@ -218,7 +235,7 @@ export function HomeView({
     }
   }
 
-  async function handleDelete(p: Party) {
+  async function handleDelete(p: PartySummary) {
     if (!isAdmin) return;
     const ok = window.confirm(
       `確定要永久刪除「${p.title}」嗎？\n這會同時刪除雲端資料，已分享的連結亦會失效。`
@@ -250,7 +267,11 @@ export function HomeView({
             <span className="inline-flex items-center gap-1.5 rounded bg-[#2E5A3B] px-2.5 py-1 text-[11px] font-medium text-[#DFF5E1] ring-1 ring-[#F7C948]/40">
               <Cloud className="h-3.5 w-3.5" /> 線上即時同步中
             </span>
-            {currentUser && onSignOut ? (
+            {!authReady ? (
+              <span className="inline-flex items-center gap-1 rounded bg-[#FFF9EB]/70 px-2.5 py-1 text-xs font-semibold text-[#2F1B0E]/60 ring-1 ring-[#2F1B0E]/40">
+                <LogIn className="h-3.5 w-3.5" /> 載入中...
+              </span>
+            ) : currentUser && onSignOut ? (
               <button
                 type="button"
                 disabled={authBusy}
@@ -570,10 +591,10 @@ export function HomeView({
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || cloningId !== null}
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-brand-700 disabled:opacity-60"
               >
-                {submitting ? '建立中...' : '建立派對並生成專屬連結'}
+                {submitting ? '建立中...' : cloningId !== null ? '載入收款資料中...' : '建立派對並生成專屬連結'}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>
@@ -587,8 +608,8 @@ export function HomeView({
             </h3>
             <div className="space-y-2.5">
               {activeParties.map((p) => {
-                const goingCount = getAllGuests(p).filter((g) => g.status === 'going').length;
-                const pendingCount = getPendingRsvps(p).length;
+                const goingCount = p.goingCount;
+                const pendingCount = p.pendingCount;
                 return (
                   <div
                     key={p.id}
@@ -607,7 +628,7 @@ export function HomeView({
                       <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-brand-600">
                         <span>
                           {p.maxGuests ? `${goingCount}/${p.maxGuests} 人出席` : `${goingCount} 人出席`} ·{' '}
-                          {p.expenses.length} 筆開支
+                          {p.expenseCount} 筆開支
                         </span>
                         {isAdmin && pendingCount > 0 ? (
                           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
@@ -622,8 +643,9 @@ export function HomeView({
                           type="button"
                           title="一鍵複製此活動開新局"
                           aria-label="複製此活動開新局"
-                          onClick={() => handleCloneParty(p)}
-                          className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-brand-600"
+                          disabled={cloningId !== null}
+                          onClick={() => void handleCloneParty(p)}
+                          className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-brand-600 disabled:opacity-50"
                         >
                           <CopyPlus className="h-4 w-4" />
                         </button>
@@ -664,7 +686,7 @@ export function HomeView({
             {showEndedParties ? (
               <div className="space-y-2.5">
                 {endedParties.map((p) => {
-                  const goingCount = getAllGuests(p).filter((g) => g.status === 'going').length;
+                  const goingCount = p.goingCount;
                   return (
                     <div
                       key={p.id}
@@ -687,7 +709,7 @@ export function HomeView({
                         </p>
                         <p className="mt-1 text-[11px] font-medium text-slate-500">
                           {p.maxGuests ? `${goingCount}/${p.maxGuests} 人出席` : `${goingCount} 人出席`} ·{' '}
-                          {p.expenses.length} 筆開支
+                          {p.expenseCount} 筆開支
                         </p>
                       </button>
                       <div className="flex shrink-0 items-center gap-1">
@@ -695,8 +717,9 @@ export function HomeView({
                           type="button"
                           title="一鍵複製此活動開新局"
                           aria-label="複製此活動開新局"
-                          onClick={() => handleCloneParty(p)}
-                          className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-brand-600"
+                          disabled={cloningId !== null}
+                          onClick={() => void handleCloneParty(p)}
+                          className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-brand-600 disabled:opacity-50"
                         >
                           <CopyPlus className="h-4 w-4" />
                         </button>
@@ -717,7 +740,7 @@ export function HomeView({
           </section>
         )}
 
-        {!isAdmin && activeParties.length === 0 ? (
+        {authReady && !isAdmin && activeParties.length === 0 ? (
           <section className="rounded-3xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200/80">
             <p className="text-sm font-semibold text-slate-700">暫時未有進行中或即將舉行的派對活動</p>
             <p className="mt-1 text-xs text-slate-500">

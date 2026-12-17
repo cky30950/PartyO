@@ -2,7 +2,7 @@ import type { User } from 'firebase/auth';
 import { onValue, ref, remove, set } from 'firebase/database';
 import { rtdb } from './firebase';
 import { generateId } from './partyStore';
-import { normalizeApiBase } from './mediaApi';
+import { normalizeApiBase } from './mediaApiBase';
 import type { PartySong } from '../types/party';
 
 export interface YoutubeStatus {

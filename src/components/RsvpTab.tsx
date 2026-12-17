@@ -192,6 +192,18 @@ export function RsvpTab({
   const [editAddress, setEditAddress] = useState(party.address ?? '');
   const [editDesc, setEditDesc] = useState(party.description);
 
+  // 快取先顯示、雲端資料後到時，未開始編輯就同步表單，避免用舊值覆蓋。
+  useEffect(() => {
+    if (editingInfo) return;
+    setEditTitle(party.title);
+    setEditStart(party.startTime);
+    setEditEnd(party.endTime ?? '');
+    setEditMaxGuests(party.maxGuests ? String(party.maxGuests) : '');
+    setEditLocation(party.location);
+    setEditAddress(party.address ?? '');
+    setEditDesc(party.description);
+  }, [party, editingInfo]);
+
   useEffect(() => {
     if (!currentUser || isAdmin) return;
     if (myRsvp) {

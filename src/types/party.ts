@@ -90,6 +90,33 @@ export interface Party {
   updatedAt: string;
 }
 
+/**
+ * 首頁列表用的輕量摘要（RTDB `partySummaries/<id>`）。
+ * 只含列表與複製活動所需的欄位，不含 guests/rsvps/expenses 及收款 QR 圖片，
+ * 避免每次入首頁都要下載所有派對的完整資料。
+ */
+export interface PartySummary {
+  id: string;
+  title: string;
+  description: string;
+  startTime: string;
+  endTime?: string;
+  location: string;
+  address?: string;
+  hostName: string;
+  maxGuests?: number;
+  theme?: AppTheme;
+  manuallyEnded?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** 已批准參加者中 status === 'going' 的人數（與首頁舊算法一致） */
+  goingCount: number;
+  /** 待審核報名人數 */
+  pendingCount: number;
+  /** 開支筆數 */
+  expenseCount: number;
+}
+
 export interface GuestBalance {
   guestId: string;
   guestName: string;

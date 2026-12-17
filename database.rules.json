@@ -57,6 +57,68 @@
         }
       }
     },
+    "partySummaries": {
+      ".read": true,
+      "$partyId": {
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'cky30950@gmail.com' || root.child('adminConfig/admins/' + auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['id', 'title', 'startTime', 'updatedAt', 'goingCount', 'pendingCount', 'expenseCount']) && newData.child('id').val() == $partyId && newData.child('title').isString() && newData.child('startTime').isString() && newData.child('updatedAt').isString())",
+        "goingCount": {
+          ".write": "auth != null && $partyId.length >= 8",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000"
+        },
+        "pendingCount": {
+          ".write": "auth != null && $partyId.length >= 8",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000"
+        },
+        "expenseCount": {
+          ".write": "auth != null && $partyId.length >= 8",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000"
+        },
+        "updatedAt": {
+          ".write": "auth != null && $partyId.length >= 8",
+          ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "id": {
+          ".validate": "newData.isString()"
+        },
+        "title": {
+          ".validate": "newData.isString()"
+        },
+        "description": {
+          ".validate": "newData.isString()"
+        },
+        "startTime": {
+          ".validate": "newData.isString()"
+        },
+        "endTime": {
+          ".validate": "newData.isString()"
+        },
+        "location": {
+          ".validate": "newData.isString()"
+        },
+        "address": {
+          ".validate": "newData.isString()"
+        },
+        "hostName": {
+          ".validate": "newData.isString()"
+        },
+        "theme": {
+          ".validate": "newData.isString()"
+        },
+        "createdAt": {
+          ".validate": "newData.isString()"
+        },
+        "maxGuests": {
+          ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "manuallyEnded": {
+          ".validate": "newData.isBoolean()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
     "parties": {
       ".read": true,
       ".write": "auth != null && auth.token.email_verified == true && (auth.token.email.toLowerCase() == 'cky30950@gmail.com' || root.child('adminConfig/admins/' + auth.token.email.toLowerCase().replace('.', ',')).val() == true)",
